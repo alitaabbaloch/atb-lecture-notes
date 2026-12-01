@@ -12,7 +12,9 @@ import threading
 log = logging.getLogger("atb")
 
 ORDER = ("anthropic", "deepseek", "custom")
+REVIEW_PURPOSES = ("review", "principles")  # only Claude answers these
 _setting = "auto"
+_review = True
 _unusable: dict[str, str] = {}
 _lock = threading.Lock()
 
@@ -29,10 +31,20 @@ class NoProviderError(RuntimeError):
     pass
 
 
+class ReviewUnavailable(RuntimeError):
+    """Claude cannot do a review call right now."""
+
+
 def set_provider(name: str | None) -> None:
     """The config value notes.provider: "auto" or a provider name. The env ATB_NOTES_PROVIDER wins."""
     global _setting
     _setting = (name or "auto").strip().lower()
+
+
+def set_review(enabled: bool) -> None:
+    """The config value notes.review. reset() does not touch it."""
+    global _review
+    _review = bool(enabled)
 
 
 def reset() -> None:
@@ -65,6 +77,30 @@ def is_fake() -> bool:
     return os.environ.get("ATB_NOTES") == "fake"
 
 
+def review_state() -> str:
+    """"off" (setting), "fake" (test engine with ATB_FAKE_REVIEW=1), "absent" (no Claude key, or another provider
+    forced), "unusable" (Claude was marked unusable in this run) or "ok"."""
+    if not _review:
+        return "off"
+    if is_fake():
+        return "fake" if os.environ.get("ATB_FAKE_REVIEW") == "1" else "absent"
+    if not _configured("anthropic") or forced() not in (None, "anthropic"):
+        return "absent"
+    with _lock:
+        return "unusable" if "anthropic" in _unusable else "ok"
+
+
+def can_review() -> bool:
+    return review_state() in ("ok", "fake")
+
+
+def review_model() -> str:
+    if is_fake():
+        return "fake"
+    import llm_anthropic
+    return llm_anthropic.REVIEW_MODEL
+
+
 def available() -> list[str]:
     """Usable providers in the order they will be tried."""
     if is_fake():
@@ -74,10 +110,11 @@ def available() -> list[str]:
         return [n for n in names if _configured(n) and n not in _unusable]
 
 
-def _call(name: str, system: str, user: str, max_tokens: int) -> str:
+def _call(name: str, system: str, user: str, max_tokens: int, model: str | None = None) -> str:
     if name == "anthropic":
         import llm_anthropic
-        return llm_anthropic.chat(system, user, max_tokens, model=_env("NOTES_MODEL") if forced() == "anthropic" else None)
+        return llm_anthropic.chat(system, user, max_tokens,
+                                  model=model or (_env("NOTES_MODEL") if forced() == "anthropic" else None))
     import llm_openai
     if name == "deepseek":
         # NOTES_MODEL belongs to the custom endpoint when one is configured, unless deepseek is forced
@@ -90,9 +127,13 @@ def _call(name: str, system: str, user: str, max_tokens: int) -> str:
 
 
 def chat(system: str, user: str, *, max_tokens: int = 8000, purpose: str = "notes") -> str:
-    """One model call. purpose is "notes", "summary", "suggest", "roman" or "verify"; verify prefers a second provider."""
+    """One model call. purpose is "notes", "summary", "suggest", "roman", "verify", "review" or "principles".
+    Verify prefers a second provider. Review and principles go only to Claude (the review model) and raise
+    ReviewUnavailable when it cannot answer."""
     if is_fake():
         return _fake(system, user, purpose)
+    if purpose in REVIEW_PURPOSES:
+        return _chat_review(system, user, max_tokens)
     order = available()
     if purpose == "verify" and len(order) > 1:
         order = order[1:] + order[:1]  # an independent second opinion first
@@ -117,6 +158,21 @@ def chat(system: str, user: str, *, max_tokens: int = 8000, purpose: str = "note
     raise NoProviderError(f"no notes AI is usable ({last}). Fix the key or credit balance and restart the server.")
 
 
+def _chat_review(system: str, user: str, max_tokens: int) -> str:
+    if not can_review():
+        raise ReviewUnavailable(f"no review is possible ({review_state()})")
+    import llm_anthropic
+    try:
+        return _call("anthropic", system, user, max_tokens, model=llm_anthropic.REVIEW_MODEL)
+    except ProviderUnusable as e:
+        with _lock:
+            first = "anthropic" not in _unusable
+            _unusable["anthropic"] = e.reason
+        if first:
+            log.warning("notes provider %s is unusable for this run (%s)", "anthropic", e.reason)
+        raise ReviewUnavailable(str(e)) from e
+
+
 # ---- the fake (ATB_NOTES=fake) -----------------------------------------------------------------------------
 
 _LINE = re.compile(r"^\[(\d+(?::\d\d){1,2})\] (.*)$", re.M)
@@ -137,6 +193,24 @@ def _fake_roman(user: str) -> str:
     return json.dumps(out[:-1] if mode == "short" else out, ensure_ascii=False)
 
 
+def _fake_review(user: str) -> str:
+    found = re.search(r"<items>\s*(.*?)\s*</items>", user, re.S)
+    out = []
+    for item in json.loads(found.group(1)) if found else []:
+        qa = item.get("type") == "qa"
+        text = item.get("answer", "") if qa else item.get("text", "")
+        if "FIXME" in text:
+            new = text.replace("FIXME", "FIXED")
+            out.append({"id": item["id"], "verdict": "fix", "answer" if qa else "text": new, "why": "fake fix"})
+        elif "INVENTED" in text:
+            out.append({"id": item["id"], "verdict": "drop", "why": "fake drop"})
+        elif "WRONGSPEAKER" in text:
+            out.append({"id": item["id"], "verdict": "wrong_speaker", "why": "fake wrong speaker"})
+        else:
+            out.append({"id": item["id"], "verdict": "ok"})
+    return json.dumps({"items": out, "missing": [], "missing_qa": []})
+
+
 def _fake(system: str, user: str, purpose: str) -> str:
     if purpose == "roman":
         return _fake_roman(user)
@@ -144,6 +218,10 @@ def _fake(system: str, user: str, purpose: str) -> str:
         return "[]"
     if purpose == "summary":
         return "This lesson was summarised by the built-in fake notes engine."
+    if purpose == "principles":
+        return json.dumps({"topics": [{"title": "General rules", "rules": ["Fake rule one.", "Fake rule two."]}]})
+    if purpose == "review":
+        return _fake_review(user)
     if purpose == "verify":
         found = re.search(r"<items>\s*(.*?)\s*</items>", user, re.S)
         verdicts = []

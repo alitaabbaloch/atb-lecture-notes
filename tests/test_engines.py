@@ -182,6 +182,26 @@ def test_config_file_values(env):
     assert cfg.transcript == "urdu" and cfg.second_hearing is True and str(cfg.roman_model) == "/x/y"
 
 
+def test_notes_review_setting(env, monkeypatch):
+    assert config.load().notes_review is True  # the default
+    (env["app"] / "config.json").write_text(json.dumps({"notes": {"review": False}}))
+    assert config.load().notes_review is False
+    (env["app"] / "config.json").write_text(json.dumps({"notes": {"provider": "auto"}}))  # an older file without the key
+    cfg = config.load()
+    assert cfg.notes_review is True and cfg.notes_provider == "auto"
+    (env["app"] / "config.json").write_text(json.dumps({"notes": {"review": True}}))
+    monkeypatch.setenv("ATB_NOTES_REVIEW", "0")
+    assert config.load().notes_review is False  # the environment wins
+    (env["app"] / "config.json").write_text(json.dumps({"notes": {"review": False}}))
+    monkeypatch.setenv("ATB_NOTES_REVIEW", "1")
+    assert config.load().notes_review is True
+
+
+def test_notes_review_is_on_in_the_default_file(env):
+    config.load()
+    assert json.loads((env["app"] / "config.json").read_text())["notes"] == {"provider": "auto", "review": True}
+
+
 def test_settings_hash_covers_the_engine_signature():
     class A(engines.FakeEngine):
         signature = "a-1"

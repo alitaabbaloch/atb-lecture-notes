@@ -18,7 +18,7 @@ DEFAULTS = {
     "data_dir": None, "port": 8765, "language": "ur", "engine": "auto", "model": "auto",
     "auto_notes": False, "tempo_restore": True, "repair": True, "stale_session_seconds": 300, "startup_grace_seconds": 43200, "allowed_extension_ids": [],
     "glossary": True, "glossary_prompt": False, "starter_glossary": "seo-starter",
-    "notes": {"provider": "auto"},
+    "notes": {"provider": "auto", "review": True},
     "transcript": "roman", "second_hearing": False, "roman_model": None,
 }
 
@@ -81,6 +81,7 @@ class Settings:
     glossary_prompt: bool = False
     starter_glossary: str = "seo-starter"
     notes_provider: str = "auto"
+    notes_review: bool = True
     transcript: str = "roman"  # "roman" or "urdu"
     second_hearing: bool = False
     roman_model: Path = Path("models/roman-urdu")
@@ -137,4 +138,6 @@ def load() -> Settings:
         second_hearing=flag("ATB_SECOND_HEARING", "second_hearing"),
         roman_model=Path(roman_model).expanduser(),
         notes_provider=str((data["notes"] or {}).get("provider") or "auto") if isinstance(data["notes"], dict) else "auto",
+        notes_review=(env["ATB_NOTES_REVIEW"] != "0") if "ATB_NOTES_REVIEW" in env
+        else bool(data["notes"].get("review", True)) if isinstance(data["notes"], dict) else True,
     )

@@ -537,6 +537,7 @@ class Pipeline:
         except ImportError:
             return None
         llm.set_provider(self.cfg.notes_provider)
+        llm.set_review(self.cfg.notes_review)
         return summarize
 
     def _run_notes(self, job) -> None:

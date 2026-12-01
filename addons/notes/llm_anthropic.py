@@ -8,6 +8,7 @@ from llm import ProviderUnusable
 log = logging.getLogger("atb")
 
 MODEL = "claude-haiku-5-5"
+REVIEW_MODEL = "claude-sonnet-5-5"  # checks the notes against the recording; the writing stays with MODEL
 FALLBACK = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}  # not sent for Haiku
 MIN_MAX_TOKENS = 32000  # thinking counts toward max_tokens on this model; a low cap cuts answers off
 EFFORT = "high"  # on a real lesson "high" gave fuller notes than "medium" at the same accuracy, about 3x slower

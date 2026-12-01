@@ -32,16 +32,18 @@ def texts(n, prefix="Line"):
 @pytest.fixture(autouse=True)
 def fake_notes(monkeypatch):
     monkeypatch.setenv("ATB_NOTES", "fake")
-    for name in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"):
+    for name in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "ATB_FAKE_REVIEW"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(llm, "_review", True)  # a test that changes the flag gets it back
     llm.reset()
 
 
 class Script:
     """Replaces llm.chat: records every call and answers per purpose with what the test provides."""
 
-    def __init__(self, monkeypatch, section=None, verify=None, summary="Scripted summary."):
+    def __init__(self, monkeypatch, section=None, verify=None, summary="Scripted summary.", review=None, principles=None):
         self.calls, self.section, self.verify, self.summary = [], section, verify, summary
+        self.review, self.principles = review, principles
         self.systems = []
         monkeypatch.setattr(llm, "chat", self.chat)
 
@@ -52,6 +54,12 @@ class Script:
             answer = self.section(user) if callable(self.section) else self.section
         elif purpose == "verify":
             answer = self.verify(user) if callable(self.verify) else (self.verify or "[]")
+        elif purpose == "review":
+            answer = self.review(user) if callable(self.review) else (
+                self.review if self.review is not None else {"items": [], "missing": [], "missing_qa": []})
+        elif purpose == "principles":
+            answer = self.principles(user) if callable(self.principles) else (
+                self.principles if self.principles is not None else {"topics": []})
         else:
             answer = self.summary if purpose == "summary" else "[]"
         if isinstance(answer, Exception):
@@ -777,3 +785,468 @@ def test_notes_are_unchanged_without_section_and_teacher(tmp_path):
     text = read(summarize.summarize(md))
     assert "Section:" not in text and "Teacher:" not in text
     assert text.startswith("# Lesson - Notes\n\nSource transcript: 01-Lesson.md\n\n## Summary\n")
+
+
+# ---- the review by the review model ------------------------------------------------------------------------
+
+DATE = "1 Dec 2026"
+PLAIN_ORDER = ("v", "lesson", "source", "summary", "unclear_spans", "script", "second_hearing", "sections")
+PLAIN_KEYS = set(PLAIN_ORDER)
+
+
+def review_run(monkeypatch, state="ok", **scripts):
+    """A review run with scripted answers: the state is set, the date is fixed, llm.chat is replaced."""
+    monkeypatch.setattr(llm, "review_state", lambda: state)
+    monkeypatch.setattr(summarize, "today", lambda: DATE)
+    return Script(monkeypatch, **scripts)
+
+
+def verdicts(*items, missing=(), missing_qa=()):
+    return {"items": list(items), "missing": list(missing), "missing_qa": list(missing_qa)}
+
+
+def first_stamp(user):
+    """The first line stamp of the <lines> block, so each part of a long lesson can cite a real line."""
+    import re
+    return re.search(r"<lines>\n\[(\d+:\d\d)\]", user).group(1)
+
+
+def corrections_of(text):
+    return text.split("## Corrections (" + DATE + ")\n\n")[1]
+
+
+@pytest.mark.parametrize("state", ["absent", "off"])
+def test_a_plain_run_stays_plain(tmp_path, monkeypatch, state):
+    md = make_lesson(tmp_path, texts(6))
+    script = review_run(monkeypatch, state, section=section_json([note("00:20", "A point")]))
+    out = summarize.summarize(md)
+    assert [p for p, _ in script.calls] == ["notes", "verify", "summary"]
+    text = read(out)
+    for word in ("Principles", "Corrections", "Checked against", "Not reviewed", "(corrected)", "(added)"):
+        assert word not in text
+    assert set(saved(out)) == PLAIN_KEYS
+    assert all("reviewed" not in s and "corrections" not in s and "removed" not in s for s in saved(out)["sections"])
+
+
+def test_build_markdown_without_review_is_the_old_text():
+    sections = [{"ok": True, "start": 0, "end": 100, "summary": "s", "unclear": [], "unconfirmed": [],
+                 "notes": [{"t": "00:20", "sec": 20.0, "kind": "point", "text": "A point"}],
+                 "qa": [{"t": "00:40", "sec": 40.0, "question": "Why?", "answer": "Because.", "answer_t": "01:00"}]}]
+    assert summarize.build_markdown("T", "src.md", "Sum.", sections, []) == (
+        "# T - Notes\n\nSource transcript: src.md\n\n## Summary\n\nSum.\n\n## Key points\n\n- A point [00:20]\n\n"
+        "## Questions from students\n\n- **Q [00:40]** Why?\n  **A [01:00]** Because.\n")
+
+
+def test_review_system_adds_the_second_hearing_before_the_reply_line():
+    assert summarize.review_system(False) == summarize.REVIEW_SYSTEM
+    lines = summarize.review_system(True).splitlines()
+    i = next(n for n, l in enumerate(lines) if l.startswith("Reply with JSON only"))
+    assert lines[i - 2] == summarize.SECOND_REVIEW and lines[i - 1] == ""
+    assert summarize.review_system(True).replace("\n\n" + summarize.SECOND_REVIEW, "") == summarize.REVIEW_SYSTEM
+
+
+def test_a_fix_on_a_note_replaces_the_text_and_is_listed(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "Wrong text"), note("00:40", "Same text"),
+                                                  note("01:00", "Empty fix")]),
+               review=verdicts({"id": 0, "verdict": "fix", "text": "Right  text", "why": "The teacher says right at 00:20."},
+                               {"id": 1, "verdict": "fix", "text": "Same text", "why": "x"},
+                               {"id": 2, "verdict": "fix", "text": "  ", "why": "x"}))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "- Right text (corrected) [00:20]" in text and "Wrong text" not in text
+    assert "- Same text [00:40]" in text and "- Empty fix [01:00]" in text
+    assert text.count("(corrected)") == 1
+    assert corrections_of(text) == "- [00:20] corrected: The teacher says right at 00:20.\n"
+    note_ = saved(out)["sections"][0]["notes"][0]
+    assert note_["corrected"] is True and note_["verdict"] == "supported"
+
+
+def test_a_fix_without_a_why_quotes_the_old_text(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(3))
+    review_run(monkeypatch, section=section_json([note("00:20", "Old words")]),
+               review=verdicts({"id": 0, "verdict": "fix", "text": "New words"}))
+    assert '- [00:20] corrected: was "Old words"' in read(summarize.summarize(md))
+
+
+def test_a_fix_recomputes_the_number_and_term_checks(tmp_path, monkeypatch):
+    t = texts(3)
+    t[1] = "the limit is 300 searches"
+    md = make_lesson(tmp_path, t)
+    review_run(monkeypatch, section=section_json([note("00:20", "The limit is 500 searches")]),
+               review=verdicts({"id": 0, "verdict": "fix", "text": "The limit is 300 searches", "why": "w"}))
+    kept = saved(summarize.summarize(md))["sections"][0]["notes"][0]
+    assert kept["unsupported_numbers"] == [] and kept["text"] == "The limit is 300 searches"
+
+
+def test_a_dropped_note_is_removed_and_not_unconfirmed(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "Dropped note"), note("00:40", "Kept note")]),
+               review=verdicts({"id": 0, "verdict": "drop", "why": "Not said near 00:20."}))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "Kept note [00:40]" in text and "Unconfirmed" not in text and "Unclear in the recording" not in text
+    assert text.count("Dropped note") == 1 and "- [00:20] removed: Dropped note (Not said near 00:20.)" in corrections_of(text)
+    section = saved(out)["sections"][0]
+    assert [n["text"] for n in section["removed"]] == ["Dropped note"] and section["removed"][0]["why"] == "Not said near 00:20."
+    assert [c["kind"] for c in section["corrections"]] == ["removed"]
+
+
+def test_a_wrong_speaker_note_is_removed_and_kept_in_the_record(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "Student guess"), note("00:40", "Teacher rule")]),
+               review=verdicts({"id": 0, "verdict": "wrong_speaker", "why": "A student says it at 00:20."}))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "Teacher rule [00:40]" in text and text.count("Student guess") == 1
+    assert "- [00:20] a student said it, not the teacher: Student guess" in corrections_of(text)
+    wrong = saved(out)["sections"][0]["wrong_speaker"]
+    assert [(n["text"], n["verdict"]) for n in wrong] == [("Student guess", "wrong_speaker")]
+
+
+def test_missing_notes_are_added_with_the_mark(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    missing = [{"t": "00:40", "kind": "point", "text": "Added point"},
+               {"t": "09:59", "kind": "point", "text": "Floating point"},
+               {"t": "00:40", "kind": "point", "text": "existing   NOTE"},
+               {"t": "01:00", "kind": "step", "text": "Added step"},
+               {"t": "01:20", "kind": "tip", "text": "Added tip"},
+               {"t": "01:40", "kind": "weird", "text": "Fourth valid one"}, "junk", {"t": "00:20", "text": ""}]
+    review_run(monkeypatch, section=section_json([note("00:20", "Existing note"), note("00:00", "First step", "step")]),
+               review=verdicts(missing=missing))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "- (added) Added point [00:40]" in text and "1. First step [00:00]\n2. (added) Added step [01:00]" in text
+    assert "- (added) Added tip [01:20]" in text.split("## Instructor's tips and warnings")[1]
+    for gone in ("Floating point", "Fourth valid one"):  # no real line, and more than MISSING_MAX
+        assert gone not in text
+    assert text.count("Existing note") == 1 and text.count("existing   NOTE") == 0
+    added = [c for c in saved(out)["corrections"] if c["kind"] == "added"]
+    assert [c["now"] for c in added] == ["Added point", "Added step", "Added tip"]
+    assert "- [00:40] added: Added point" in corrections_of(text)
+    assert summarize.MISSING_MAX == 3 and saved(out)["sections"][0]["notes"][0]["sec"] == 0.0
+
+
+def test_an_added_note_with_an_unknown_kind_becomes_a_point(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(3))
+    review_run(monkeypatch, section=section_json(), review=verdicts(missing=[{"t": "00:20", "kind": "weird", "text": "Odd"}]))
+    assert "## Key points\n\n- (added) Odd [00:20]" in read(summarize.summarize(md))
+
+
+def test_exchanges_can_be_fixed_dropped_and_added(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(12))
+    qa = [qa_item("00:20", "Q zero?", "00:40", "A zero."), qa_item("01:20", "Q one?", "01:40", "A one."),
+          qa_item("02:00", "Q two?", "02:20", "A two."), qa_item("02:40", "Q three?", "03:00", "A three."),
+          qa_item("03:20", "Q four?", "03:40", "A four.")]
+    review_run(monkeypatch, section=section_json(qa=qa), review=verdicts(
+        {"id": 0, "verdict": "fix", "question": "New zero?", "answer": "New zero answer.", "answer_t": "01:00", "why": "w0"},
+        {"id": 1, "verdict": "fix", "text": "A one fixed.", "why": "w1"},
+        {"id": 2, "verdict": "fix", "answer": "", "why": "w2"},
+        {"id": 3, "verdict": "fix", "answer": "A three fixed.", "answer_t": "00:20", "why": "w3"},
+        {"id": 4, "verdict": "drop", "why": "w4"},
+        missing_qa=[{"t": "00:40", "question": "Added Q?", "answer_t": "01:00", "answer": "Added A."},
+                    {"t": "01:00", "question": "Added Q2?", "answer_t": "00:20", "answer": "Early answer."},
+                    {"t": "01:40", "question": "Third added?", "answer_t": "", "answer": ""}]))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "- **Q [00:20]** New zero?\n  **A [01:00]** New zero answer. (corrected)" in text
+    assert "- **Q [01:20]** Q one?\n  **A [01:40]** A one fixed. (corrected)" in text
+    assert "- **Q [02:00]** Q two?\n  **A** No clear answer in the recording. (corrected)" in text
+    assert "- **Q [02:40]** Q three?\n  **A [03:00]** A three fixed. (corrected)" in text  # the earlier stamp is ignored
+    assert "Q four?" not in text.split("## Corrections")[0]
+    assert "- **Q [00:40]** (added) Added Q?\n  **A [01:00]** Added A." in text
+    assert "- **Q [01:00]** (added) Added Q2?\n  **A** No clear answer in the recording." in text
+    assert "Early answer." not in text and "Third added?" not in text  # only MISSING_QA_MAX are taken
+    lines = corrections_of(text).splitlines()
+    assert "- [00:20] corrected: w0" in lines and "- [03:20] removed: Q four? (w4)" in lines
+    assert "- [00:40] added: Added Q?" in lines
+    stored = {q["question"]: q for q in saved(out)["sections"][0]["qa"]}
+    assert stored["Added Q2?"]["answer_t"] == "" and stored["Added Q2?"]["added"] is True
+    assert [r["question"] for r in saved(out)["sections"][0]["removed"]] == ["Q four?"]
+
+
+def test_a_wrong_speaker_answer_is_blanked(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json(qa=[qa_item("00:20", "Q?", "00:40", "Student words."),
+                                                     qa_item("01:00", "Q2?")]),
+               review=verdicts({"id": 0, "verdict": "wrong_speaker", "why": "The student says it."},
+                               {"id": 1, "verdict": "wrong_speaker", "why": "Nothing to blank."}))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "- **Q [00:20]** Q?\n  **A** No clear answer in the recording. (corrected)" in text
+    assert "- **Q [01:00]** Q2?\n  **A** No clear answer in the recording.\n" in text
+    assert [c["was"] for c in saved(out)["corrections"]] == ["Student words."]
+
+
+def test_no_corrections_gives_the_none_line(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "A point")]))
+    text = read(summarize.summarize(md))
+    assert text.endswith(f"## Corrections ({DATE})\n\n- None. Every note matched the recording.\n")
+
+
+def test_corrections_text_is_cut_and_ordered(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    long_text, long_why = "w" * 300, "y" * 300
+    review_run(monkeypatch, section=section_json([note("01:00", "x" * 200), note("00:20", long_text)]),
+               review=verdicts({"id": 0, "verdict": "drop", "why": long_why}, {"id": 1, "verdict": "fix", "text": "New"}))
+    lines = corrections_of(read(summarize.summarize(md))).splitlines()
+    assert lines[0] == '- [00:20] corrected: was "' + "w" * 97 + '..."'
+    assert lines[1] == "- [01:00] removed: " + "x" * 117 + "... (" + "y" * 237 + "...)"
+
+
+def test_principles_sit_between_the_summary_and_the_key_points(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    topics = {"topics": [{"title": "Topic A", "rules": ["Rule 1.", "Rule 2.", ""]}, {"title": "Topic B", "rules": ["Rule 3."]},
+                         {"title": "Empty", "rules": []}, {"title": "", "rules": ["No title."]}]}
+    script = review_run(monkeypatch, section=section_json([note("00:20", "A point", "point"), note("00:40", "Do it", "action")]),
+                        principles=topics)
+    out = summarize.summarize(md)
+    text = read(out)
+    assert ("## Summary\n\nScripted summary.\n\n"
+            f"## {summarize.PRINCIPLES_HEADING}\n\nTopic A\n- Rule 1.\n- Rule 2.\n\nTopic B\n- Rule 3.\n\n"
+            f"_Checked against the recording on {DATE} (one hearing)._\n\n## Key points\n") in text
+    assert saved(out)["principles"] == [{"title": "Topic A", "rules": ["Rule 1.", "Rule 2."]},
+                                        {"title": "Topic B", "rules": ["Rule 3."]}]
+    sent = script.of("principles")[0]
+    assert "[point] A point [00:20]" in sent and "[action] Do it [00:40]" in sent and "<answers>" in sent
+
+
+@pytest.mark.parametrize("answer", ["garbage", RuntimeError("down"), {"topics": "x"}, {"no": "topics"}])
+def test_a_bad_principles_answer_leaves_the_block_out(tmp_path, monkeypatch, answer):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "A point")]), principles=answer)
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "Principles" not in text and "A point [00:20]" in text
+    assert "## Summary\n\nScripted summary.\n\n_Checked against the recording on " + DATE + " (one hearing)._\n\n## Key points" in text
+    assert saved(out)["principles"] == []
+
+
+def test_principles_with_nothing_to_say_makes_no_call(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(3))
+    script = review_run(monkeypatch, section=section_json())
+    summarize.summarize(md)
+    assert script.of("principles") == [] and len(script.of("review")) == 1
+    assert summarize.principles("T", []) == []
+
+
+def test_principles_are_cut_to_eight_topics_of_eight_rules(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(3))
+    many = {"topics": [{"title": f"T{i}", "rules": [f"r{j}" for j in range(12)]} for i in range(12)]}
+    review_run(monkeypatch, section=section_json([note("00:20", "A point")]), principles=many)
+    found = saved(summarize.summarize(md))["principles"]
+    assert len(found) == 8 and all(len(t["rules"]) == 8 for t in found)
+
+
+def test_the_checked_line_names_the_hearings(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "A point")]))
+    assert f"_Checked against the recording on {DATE} (one hearing)._" in read(summarize.summarize(md))
+    write_second(md, [(2, "pehli second line")])
+    assert f"_Checked against the recording on {DATE} (both hearings)._" in read(summarize.summarize(md))
+    write_second(md, [])  # a file without lines is no second hearing
+    assert "(one hearing)" in read(summarize.summarize(md))
+
+
+def test_one_failed_review_gives_the_n_of_m_wording_and_that_part_is_verified(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(120))  # four parts
+    count = {"n": 0}
+
+    def review_answer(user):
+        count["n"] += 1
+        return RuntimeError("busy") if count["n"] == 2 else verdicts()
+
+    script = review_run(monkeypatch, section=lambda user: section_json([note(first_stamp(user), "A point")]),
+                        review=review_answer)
+    out = summarize.summarize(md)
+    text = read(out)
+    assert f"_Checked against the recording on {DATE} (one hearing): 3 of 4 parts. The other parts were not reviewed._" in text
+    assert len(script.of("verify")) == 1 and len(script.of("review")) == 4
+    assert [s["reviewed"] for s in saved(out)["sections"]] == [True, False, True, True]
+    assert saved(out)["reviewed"] == "some" and len(script.of("principles")) == 1
+
+
+def test_claude_lost_in_the_middle_switches_to_verify(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(120))
+    alive = {"ok": True}
+    monkeypatch.setattr(llm, "review_state", lambda: "ok" if alive["ok"] else "unusable")
+    monkeypatch.setattr(summarize, "today", lambda: DATE)
+
+    def review_answer(user):
+        alive["ok"] = False  # the key fails after the first part
+        return verdicts()
+
+    script = Script(monkeypatch, section=lambda user: section_json([note(first_stamp(user), "A point")]), review=review_answer)
+    out = summarize.summarize(md)
+    assert len(script.of("review")) == 1 and len(script.of("verify")) == 3 and script.of("principles") == []
+    record = saved(out)
+    assert record["reviewed"] == "some" and [s["reviewed"] for s in record["sections"]] == [True, False, False, False]
+    assert "1 of 4 parts" in read(out) and record["principles"] == []
+
+
+def test_claude_unusable_from_the_start_is_said_in_the_file(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    script = review_run(monkeypatch, "unusable", section=section_json([note("00:20", "A point")]))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert script.of("review") == [] and script.of("principles") == [] and len(script.of("verify")) == 1
+    assert ("## Summary\n\nScripted summary.\n\n_Not reviewed against the recording: Claude was not available "
+            "when these notes were made._\n\n## Key points") in text
+    for word in ("Principles", "Corrections", "Checked against"):
+        assert word not in text
+    assert saved(out)["reviewed"] == "none" and saved(out)["corrections"] == []
+
+
+def test_every_review_failing_while_claude_stays_usable(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    script = review_run(monkeypatch, section=section_json([note("00:20", "A point")]), review="garbage")
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "_Not reviewed against the recording: the review could not be completed._\n\n## Key points" in text
+    assert "Corrections" not in text and script.of("principles") == [] and len(script.of("verify")) == 1
+    assert saved(out)["reviewed"] == "none"
+
+
+def test_the_review_call_holds_ids_lines_terms_and_the_second_hearing_only_when_there_is_one(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    (tmp_path / "notes" / "C" / "glossary.txt").write_text("Semrush\n", encoding="utf-8")
+    script = review_run(monkeypatch, section=section_json([note("00:20", "A point", "step")],
+                                                          qa=[qa_item("00:40", "Q?", "01:00", "A.")]))
+    summarize.summarize(md)
+    user = script.of("review")[0]
+    assert user.startswith("Lesson title: Lesson\nGlossary terms (spell them exactly like this): Semrush\n\n<lines>\n[00:00] Line 0")
+    assert '"id": 0, "type": "note", "kind": "step", "t": "00:20", "text": "A point"' in user
+    assert '"id": 1, "type": "qa", "t": "00:40", "question": "Q?", "answer_t": "01:00", "answer": "A."' in user
+    assert "<second_hearing>" not in user and script.systems_of("review") == [summarize.REVIEW_SYSTEM]
+    write_second(md, [(2, "pehli second line")])
+    script = review_run(monkeypatch, section=section_json())  # a part with no items still gets a review
+    summarize.summarize(md)
+    user = script.of("review")[0]
+    assert "<items>\n[]\n</items>" in user and user.endswith("[00:02] pehli second line\n</second_hearing>")
+    assert script.systems_of("review") == [summarize.review_system(True)]
+
+
+def test_the_review_record_has_the_new_keys(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "Wrong")]),
+               review=verdicts({"id": 0, "verdict": "fix", "text": "Right", "why": "w"}),
+               principles={"topics": [{"title": "T", "rules": ["R."]}]})
+    record = saved(summarize.summarize(md))
+    assert list(record)[:len(PLAIN_ORDER)] == list(PLAIN_ORDER)
+    assert record["reviewed"] == "all" and record["reviewer"] == "fake" and record["reviewed_on"] == DATE
+    assert [c["kind"] for c in record["corrections"]] == ["corrected"] and record["principles"] == [{"title": "T", "rules": ["R."]}]
+    section = record["sections"][0]
+    assert section["reviewed"] is True and section["verified"] is True and len(section["corrections"]) == 1
+    assert section["removed"] == []
+
+
+def test_a_part_whose_writer_failed_still_carries_the_review_keys(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(120))
+    answers = iter(["garbage", "garbage"])  # the first part fails twice, then the others answer
+    review_run(monkeypatch, section=lambda user: next(answers, None) or section_json([note(first_stamp(user), "A point")]))
+    sections = saved(summarize.summarize(md))["sections"]
+    assert [s["ok"] for s in sections] == [False, True, True, True]
+    assert sections[0]["reviewed"] is False and sections[0]["corrections"] == [] and sections[0]["removed"] == []
+
+
+def test_the_fake_engine_runs_the_whole_review_offline(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATB_FAKE_REVIEW", "1")
+    t = texts(9)
+    t[3] = "Line 3 FIXME claim"
+    t[6] = "Line 6 INVENTED claim"
+    out = summarize.summarize(make_lesson(tmp_path, t))
+    text = read(out)
+    assert "Line 3 FIXED claim (corrected) [01:00]" in text and "FIXME" not in text
+    assert "## Principles and tips" in text and "- Fake rule one." in text and "INVENTED" not in text.split("## Corrections")[0]
+    assert "- [01:00] corrected: fake fix" in text and "- [02:00] removed: Line 6 INVENTED claim (fake drop)" in text
+    assert saved(out)["reviewer"] == "fake" and saved(out)["reviewed"] == "all"
+
+
+def test_the_fake_review_answers():
+    items = [{"id": 0, "type": "note", "text": "a FIXME b"}, {"id": 1, "type": "note", "text": "INVENTED"},
+             {"id": 2, "type": "note", "text": "WRONGSPEAKER"}, {"id": 3, "type": "note", "text": "fine"},
+             {"id": 4, "type": "qa", "question": "q", "answer": "FIXME"}]
+    data = json.loads(llm.chat("s", f"<items>{json.dumps(items)}</items>", purpose="review"))
+    assert data["missing"] == [] and data["missing_qa"] == []
+    assert data["items"] == [{"id": 0, "verdict": "fix", "text": "a FIXED b", "why": "fake fix"},
+                             {"id": 1, "verdict": "drop", "why": "fake drop"},
+                             {"id": 2, "verdict": "wrong_speaker", "why": "fake wrong speaker"},
+                             {"id": 3, "verdict": "ok"},
+                             {"id": 4, "verdict": "fix", "answer": "FIXED", "why": "fake fix"}]
+    assert json.loads(llm.chat("s", "u", purpose="principles"))["topics"][0]["rules"] == ["Fake rule one.", "Fake rule two."]
+
+
+def test_bad_review_entries_are_ignored_without_an_error(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json([note("00:20", "Note A"), note("00:40", "Note B")]),
+               review=verdicts({"id": 0, "verdict": "fix", "text": "Note A fixed", "why": "w"},
+                               {"id": 0, "verdict": "drop", "why": "second entry"},
+                               {"id": "x", "verdict": "drop"}, {"id": 99, "verdict": "drop"}, {"id": -1, "verdict": "drop"},
+                               {"id": None, "verdict": "drop"}, "junk", 7, {"verdict": "drop"},
+                               {"id": 1, "verdict": "banana"}))
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "Note A fixed (corrected) [00:20]" in text and "- Note B [00:40]" in text
+    assert len(saved(out)["corrections"]) == 1 and saved(out)["sections"][0]["removed"] == []
+
+
+def test_a_null_answer_in_a_fix_does_not_blank_the_answer(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    review_run(monkeypatch, section=section_json(qa=[qa_item("00:20", "Old question?", "00:40", "The answer.")]),
+               review=verdicts({"id": 0, "verdict": "fix", "question": "New question?", "answer": None, "why": "w"}))
+    text = read(summarize.summarize(md))
+    assert "- **Q [00:20]** New question?\n  **A [00:40]** The answer. (corrected)" in text
+
+
+def test_a_review_answer_that_cannot_be_applied_falls_back_to_verify(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(6))
+    script = review_run(monkeypatch, section=section_json([note("00:20", "Note A"), note("00:40", "Note B")]),
+                        review=verdicts({"id": 0, "verdict": "fix", "text": "Half applied", "why": "w"}))
+
+    def broken(data, lines, notes, qa, gloss):
+        notes[0]["text"] = "Half applied"  # changes its copy, then fails
+        raise RuntimeError("cannot apply")
+
+    monkeypatch.setattr(summarize, "apply_review", broken)
+    out = summarize.summarize(md)
+    text = read(out)
+    assert "- Note A [00:20]" in text and "Half applied" not in text  # nothing of the failed answer is kept
+    assert len(script.of("verify")) == 1 and saved(out)["sections"][0]["reviewed"] is False
+    assert "_Not reviewed against the recording: the review could not be completed._" in text
+
+
+def test_a_recording_with_no_speech_is_not_a_review_run(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, [])
+    script = review_run(monkeypatch, section=section_json())
+    out = summarize.summarize(md)
+    assert script.calls == [] and "Not reviewed" not in read(out) and set(saved(out)) == PLAIN_KEYS
+
+
+def test_the_command_line_reports_the_review(tmp_path):
+    md = make_lesson(tmp_path / "data", texts(9))
+    env = {"ATB_NOTES": "fake", "ATB_FAKE_REVIEW": "1", "ATB_APP_DIR": str(tmp_path / "app"), "PATH": "/usr/bin:/bin"}
+    r = subprocess.run([sys.executable, str(ROOT / "addons" / "notes" / "make_notes.py"), str(md)], cwd=tmp_path, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert lines[0] == "01-Lesson.md -> 01-Lesson-notes.md"
+    assert lines[1] == "  reviewed by fake: 1 of 1 parts, 0 corrections" and len(lines) == 2
+
+
+def test_the_command_line_says_when_nothing_was_reviewed(tmp_path):
+    md = make_lesson(tmp_path / "data", texts(9))
+    env = {"ATB_NOTES": "fake", "ATB_FAKE_REVIEW": "1", "ATB_NOTES_REVIEW": "0", "ATB_APP_DIR": str(tmp_path / "app"),
+           "PATH": "/usr/bin:/bin"}
+    r = subprocess.run([sys.executable, str(ROOT / "addons" / "notes" / "make_notes.py"), str(md)], cwd=tmp_path, env=env,
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "01-Lesson.md -> 01-Lesson-notes.md"  # a plain run prints nothing more
+    assert "Principles" not in md.with_name("01-Lesson-notes.md").read_text(encoding="utf-8")
+
+
+def test_today_is_a_plain_english_date():
+    import datetime
+    d = datetime.date.today()
+    assert summarize.today() == f"{d.day} {summarize.MONTHS[d.month - 1]} {d.year}"
+    assert len(summarize.MONTHS) == 12 and summarize.MONTHS[11] == "Dec"

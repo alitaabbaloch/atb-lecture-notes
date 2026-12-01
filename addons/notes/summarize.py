@@ -4,12 +4,16 @@ Steps: cut the lesson into sections of about ten minutes of speech (five minutes
 at 2x); one model call per section returns JSON bullets
 that carry a timestamp; code checks every note against the transcript; a second call (another
 provider when there is one) verifies the bullets; code builds the Markdown file. The model never writes the file.
+When a Claude key is usable, a review by the review model replaces the verify call (it can correct, remove and add
+notes) and one more call writes the "Principles and tips" section. See `review`, `apply_review` and `principles`.
 
 Providers and keys: see llm.py. ATB_NOTES=fake runs the whole flow with a built-in fake and no network call.
 
 Usage:  python addons/notes/make_notes.py <path-to-md> [more files...]
 Writes  <NN>-<lesson>-notes.md and <NN>-<lesson>-notes.json next to each transcript.
 """
+import copy
+import datetime
 import json
 import logging
 import re
@@ -104,6 +108,59 @@ SUMMARY_SYSTEM = """Write a summary of 3 to 6 sentences of what this lesson teac
 Use only the section summaries and key points given. Plain sentences only: no headings, no bullets, no preamble.
 Do not add qualifiers or details that are not in the section summaries or key points."""
 
+REVIEW_SYSTEM = """You check study notes against the lecture transcript they were made from, and you correct them. A student will revise from these notes, so every note must say what the teacher really said.
+
+About the transcript: it is machine-made from an Urdu lecture, written in Roman letters with Hindi-style spelling or in Urdu script. English technical terms are mixed in and may be misspelled. It has no speaker labels. Students greet, say "sir", ask, describe what they did, repeat what they understood, propose, and thank. The teacher answers, explains, corrects, and calls the next student by name. Some lines are garbled.
+
+You get <lines> (the transcript of this part, with timestamps) and <items> (the notes made from it). An item of type "note" is presented as the teacher's teaching. An item of type "qa" is a student's question and the teacher's answer.
+
+For every item give one verdict:
+- "ok": the lines near its timestamp say this, and the right person says it.
+- "fix": the core is right but something is wrong, added or changed: a number or a range, a name, a tool, a qualifier such as low or high, the order of steps, a condition (when, only if, unless), a yes or no the teacher did not say, a detail that is not in the lines, or a student's words mixed into the teacher's answer. Give the corrected wording in "text" (for a qa item: "question" and/or "answer", and "answer_t" when you write or replace the answer). The corrected wording says only what the lines say.
+- "drop": the lines do not say this near that time.
+- "wrong_speaker": for a note, a student says it and the teacher does not confirm or teach it. For a qa item, the answer is the student's own words and the teacher's reply does not say it.
+For "fix", "drop" and "wrong_speaker" add "why": one short sentence that names what the lines really say, with the timestamp.
+
+A qa answer may be set to "" with "fix" when the teacher gives no answer or the reply cannot be understood.
+
+Then list what is missing. "missing": teaching points in the lines that a student should remember or do (rules, criteria, numbers, tools and how they are used, steps, warnings, definitions) and that no item covers. "missing_qa": real questions from students about the subject that no item covers, with the teacher's answer. Most parts need none, or one or two. Never more than 3 in "missing" and 2 in "missing_qa". Do not add small talk, greetings, encouragement or class admin. Do not add something an item already says in other words.
+
+Rules for all text you write:
+- Clear English. English technical terms and tool names in Latin letters, spelled correctly when you are sure which term is meant. The glossary terms are the likeliest candidates.
+- A garbled term you cannot identify with confidence is written as it sounds in Latin letters followed by (?). Never replace it with a different real term.
+- Keep numbers exactly. Keep qualifiers exactly: low stays low, high stays high.
+- Say only what the lines say. No outside knowledge. Do not add what a speaker implies.
+- Every "t" and "answer_t" is a timestamp copied exactly from the lines.
+- When you are not sure an item is wrong, the verdict is "ok". Correct only what the lines clearly show.
+
+Reply with JSON only, no other text, in exactly this shape:
+{"items": [{"id": 0, "verdict": "ok"}, {"id": 1, "verdict": "fix", "text": "...", "why": "..."}, {"id": 2, "verdict": "fix", "question": "...", "answer": "...", "answer_t": "mm:ss", "why": "..."}, {"id": 3, "verdict": "drop", "why": "..."}],
+ "missing": [{"t": "mm:ss", "kind": "point|step|action|term|tip", "text": "..."}],
+ "missing_qa": [{"t": "mm:ss", "question": "...", "answer_t": "mm:ss", "answer": "..."}]}
+One entry in "items" for every id."""
+
+SECOND_REVIEW = """You also get <second_hearing>: the same audio transcribed by another speech model, with its own timestamps. Use both hearings together: where they agree, that is what was said; where one is garbled and the other is clear, go with the clear one; where they clearly disagree on a name, a number or a qualifier and the context does not settle it, the item must not state that detail: fix it by leaving the detail out. Timestamps in your answer come from the lines, never from the second hearing."""
+
+PRINCIPLES_SYSTEM = """You get the checked notes of one lecture. Write the section "Principles and tips" that opens the notes file.
+
+Purpose: the student will apply the teacher's method to his own projects. What the teacher shows on screen (an example niche, keyword, site, product or number) is only an illustration. State each rule in general terms. Keep an example only as a few words in brackets when it makes the rule clearer.
+
+How:
+- Group the rules under 3 to 8 short topic titles, in the order the lecture teaches them. A short lecture may have fewer.
+- Each rule is one or two sentences: the method, the rule of thumb, the specific tip or trick, the threshold or number the teacher gives as a rule. Keep the teacher's numbers exactly.
+- Leave out greetings, class admin, encouragement and anything that is only an example with no rule behind it.
+- Use only what the notes say. No outside knowledge, nothing new. If the notes mark something as the teacher's own observation or as uncertain, keep that hedge.
+- Do not repeat a rule. Do not copy the notes line by line: merge notes that make one rule.
+
+Reply with JSON only, no other text, in exactly this shape:
+{"topics": [{"title": "...", "rules": ["...", "..."]}]}"""
+
+REVIEW_MAX_TOKENS = 12000
+PRINCIPLES_MAX_TOKENS = 6000
+MISSING_MAX = 3       # notes a review may add per part
+MISSING_QA_MAX = 2    # exchanges a review may add per part
+PRINCIPLES_HEADING = "Principles and tips (general rules; on-screen examples are illustrations only)"
+
 ABOUT_RE = re.compile(r"^About the transcript:.*$", re.M)
 
 
@@ -117,6 +174,12 @@ def verify_system(second: bool) -> str:
     if not second:
         return VERIFY_SYSTEM
     return VERIFY_SYSTEM.replace("Reply with JSON only", SECOND_VERIFY + "\nReply with JSON only", 1)
+
+
+def review_system(second: bool) -> str:
+    if not second:
+        return REVIEW_SYSTEM
+    return REVIEW_SYSTEM.replace("Reply with JSON only", SECOND_REVIEW + "\n\nReply with JSON only", 1)
 
 
 RETRY_NOTE = "\n\nYour last answer was not valid JSON in the required shape. Return valid JSON only, with no other text."
@@ -353,6 +416,15 @@ def _verdict_shape(data):
     return data
 
 
+def _review_shape(data):
+    if not isinstance(data, dict):
+        raise ValueError("wrong shape")
+    for key in ("items", "missing", "missing_qa"):
+        if not isinstance(data.get(key, []), list):
+            raise ValueError("wrong shape")
+    return data
+
+
 def render_lines(lines: list[Line]) -> str:
     return "\n".join(f"[{writer.fmt_ts(l.start)}] " + (f"[unclear until {writer.fmt_ts(l.end)}]" if l.unclear else l.text)
                      for l in lines)
@@ -428,6 +500,20 @@ def teacher_near(turns: list[tuple[float, str]], sec: float) -> bool:
     return any(who == "teacher" and sec < start <= sec + TURN_SLACK for start, who in turns)
 
 
+def _kept_note(sec: float, kind, text: str, near: str) -> dict:
+    """A note that sits on a real line; `near` is the transcript text close to it (glossary applied)."""
+    near_words = {w.lower() for w in LATIN_RE.findall(near)}
+    return {"t": writer.fmt_ts(sec), "sec": sec, "kind": kind if kind in KINDS else "point",
+            "text": text, "verdict": "unchecked",
+            "unsupported_numbers": sorted(_numbers(text) - _numbers(near)),
+            "unmatched_terms": sorted({w for w in LATIN_RE.findall(text) if w.lower() not in near_words})[:20]}
+
+
+def _near_text(real: list[Line], gloss: glossary_mod.Glossary | None, sec: float) -> str:
+    text = " ".join(l.text for l in real if abs(l.start - sec) <= SUPPORT_WINDOW)
+    return gloss.apply(text)[0] if gloss is not None else text
+
+
 def check_section(data: dict, lines: list[Line], gloss: glossary_mod.Glossary | None) -> dict:
     """Drop what does not sit on a real line. Numbers and terms the transcript lacks are recorded for the JSON only."""
     real = [l for l in lines if not l.unclear]
@@ -435,22 +521,13 @@ def check_section(data: dict, lines: list[Line], gloss: glossary_mod.Glossary | 
     notes, qa, unclear, rejected, wrong_speaker = [], [], [], [], []
     turns = parse_turns(data, lines)
 
-    def near_text(sec):
-        text = " ".join(l.text for l in real if abs(l.start - sec) <= SUPPORT_WINDOW)
-        return gloss.apply(text)[0] if gloss is not None else text
-
     for item in data.get("notes") or []:
         sec = _real_stamp(item.get("t"), real) if isinstance(item, dict) else None
         text = one_line(item.get("text")) if isinstance(item, dict) else ""
         if sec is None or not text:
             rejected.append({"reason": "no real line at this timestamp", "item": item})
             continue
-        near = near_text(sec)
-        near_words = {w.lower() for w in LATIN_RE.findall(near)}
-        kept = {"t": writer.fmt_ts(sec), "sec": sec, "kind": item.get("kind") if item.get("kind") in KINDS else "point",
-                "text": text, "verdict": "unchecked",
-                "unsupported_numbers": sorted(_numbers(text) - _numbers(near)),
-                "unmatched_terms": sorted({w for w in LATIN_RE.findall(text) if w.lower() not in near_words})[:20]}
+        kept = _kept_note(sec, item.get("kind"), text, _near_text(real, gloss, sec))
         if who_at(turns, sec) == "student" and not teacher_near(turns, sec):
             wrong_speaker.append({**kept, "verdict": "wrong_speaker"})
         else:
@@ -529,12 +606,149 @@ def verify(title: str, lines: list[Line], notes: list, qa: list, hearing: str = 
     return True
 
 
+def review(title: str, lines: list[Line], notes: list, qa: list, terms: list[str], hearing: str = "") -> dict | None:
+    """Ask the review model to check, correct and complete the notes of one part. None when the call failed."""
+    items = [{"id": i, "type": "note", "kind": n["kind"], "t": n["t"], "text": n["text"]} for i, n in enumerate(notes)]
+    items += [{"id": len(notes) + i, "type": "qa", "t": q["t"], "question": q["question"], "answer_t": q["answer_t"],
+               "answer": q["answer"]} for i, q in enumerate(qa)]
+    user = (f"Lesson title: {title}\n"
+            f"Glossary terms (spell them exactly like this): {', '.join(terms) if terms else 'none'}\n\n"
+            f"<lines>\n{render_lines(lines)}\n</lines>\n\n"
+            f"<items>\n{json.dumps(items, ensure_ascii=False)}\n</items>" + (f"\n\n{hearing}" if hearing else ""))
+    try:
+        return ask_json(review_system(bool(hearing)), user, purpose="review", validate=_review_shape,
+                        max_tokens=REVIEW_MAX_TOKENS)
+    except Exception as e:  # noqa: BLE001  the review is a bonus: the part falls back to verify
+        log.warning("notes: review failed (%s)", e)
+        return None
+
+
+def apply_review(data: dict, lines: list[Line], notes: list, qa: list, gloss: glossary_mod.Glossary | None) -> dict:
+    """Apply a review answer to `notes` and `qa` in place. Returns {"corrections", "removed", "wrong_speaker"}."""
+    real = [l for l in lines if not l.unclear]
+    corrections, removed, wrong_speaker = [], [], []
+    targets = [*notes, *qa]
+    split = len(notes)
+    verdicts: dict[int, dict] = {}
+    for entry in data.get("items") or []:
+        if not isinstance(entry, dict) or entry.get("verdict") not in ("ok", "fix", "drop", "wrong_speaker"):
+            continue
+        try:
+            i = int(entry["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= i < len(targets) and i not in verdicts:
+            verdicts[i] = entry
+    gone: set[int] = set()
+
+    def correction(x, item, kind, was, now, why=""):
+        corrections.append({"t": x["t"], "sec": x["sec"], "item": item, "kind": kind, "was": was, "now": now,
+                            "why": one_line(why)})
+
+    for i, target in enumerate(targets):
+        entry = verdicts.get(i, {})
+        verdict, why = entry.get("verdict", "ok"), entry.get("why")
+        is_note = i < split
+        if verdict == "drop":
+            gone.add(id(target))
+            removed.append({**target, "why": one_line(why)})
+            correction(target, "note" if is_note else "qa", "removed",
+                       target["text" if is_note else "question"], "", why)
+            continue
+        if verdict == "wrong_speaker" and is_note:
+            gone.add(id(target))
+            wrong_speaker.append({**target, "verdict": "wrong_speaker"})
+            correction(target, "note", "wrong_speaker", target["text"], "", why)
+            continue
+        changed = False
+        if verdict == "wrong_speaker" and target["answer"]:
+            correction(target, "qa", "wrong_speaker", target["answer"], "", why)
+            target["answer"], target["answer_t"], changed = "", "", True
+        elif verdict == "fix" and is_note:
+            old, new = target["text"], one_line(entry.get("text"))
+            if new and new != old:
+                target.update({k: v for k, v in _kept_note(target["sec"], target["kind"], new,
+                                                           _near_text(real, gloss, target["sec"])).items()
+                               if k in ("text", "unsupported_numbers", "unmatched_terms")})
+                correction(target, "note", "corrected", old, new, why)
+                changed = True
+        elif verdict == "fix":
+            old_q, old_a, old_t = target["question"], target["answer"], target["answer_t"]
+            new_q = one_line(entry.get("question"))
+            # a null answer means "not given": only an empty string blanks the answer
+            new_a = one_line(entry["answer"]) if entry.get("answer") is not None else (
+                one_line(entry["text"]) if "question" not in entry and entry.get("text") is not None else None)
+            if new_q and new_q != old_q:
+                target["question"] = new_q
+            if new_a is not None:
+                target["answer"] = new_a
+                if not new_a:
+                    target["answer_t"] = ""
+            if new_a:
+                stamp = _real_stamp(entry.get("answer_t"), real) if entry.get("answer_t") else None
+                if stamp is not None and stamp >= target["sec"]:
+                    target["answer_t"] = writer.fmt_ts(stamp)
+            answer_changed = (target["answer"], target["answer_t"]) != (old_a, old_t)
+            if answer_changed or target["question"] != old_q:
+                correction(target, "qa", "corrected", old_a if answer_changed else old_q,
+                           target["answer"] if answer_changed else target["question"], why)
+                changed = True
+        target["verdict"] = "supported"
+        if changed:
+            target["corrected"] = True
+    notes[:] = [n for n in notes if id(n) not in gone]
+    qa[:] = [q for q in qa if id(q) not in gone]
+
+    have = {one_line(n["text"]).lower() for n in notes}
+    taken = 0
+    for entry in data.get("missing") or []:
+        if taken >= MISSING_MAX:
+            break
+        if not isinstance(entry, dict):
+            continue
+        sec, text = _real_stamp(entry.get("t"), real), one_line(entry.get("text"))
+        if sec is None or not text or text.lower() in have:
+            continue
+        added = _kept_note(sec, entry.get("kind"), text, _near_text(real, gloss, sec))
+        added.update(verdict="supported", added=True)
+        notes.append(added)
+        have.add(text.lower())
+        taken += 1
+        correction(added, "note", "added", "", text)
+    taken = 0
+    for entry in data.get("missing_qa") or []:
+        if taken >= MISSING_QA_MAX:
+            break
+        if not isinstance(entry, dict):
+            continue
+        sec, question = _real_stamp(entry.get("t"), real), one_line(entry.get("question"))
+        if sec is None or not question:
+            continue
+        answer = one_line(entry.get("answer"))
+        answer_sec = _real_stamp(entry.get("answer_t"), real) if answer else None
+        if answer_sec is None or answer_sec < sec:
+            answer, answer_sec = "", None
+        added = {"t": writer.fmt_ts(sec), "sec": sec, "question": question, "answer": answer,
+                 "answer_t": writer.fmt_ts(answer_sec) if answer_sec is not None else "", "verdict": "supported",
+                 "added": True}
+        qa.append(added)
+        taken += 1
+        correction(added, "qa", "added", "", question)
+    notes.sort(key=lambda n: n["sec"])
+    qa.sort(key=lambda q: q["sec"])
+    return {"corrections": corrections, "removed": removed, "wrong_speaker": wrong_speaker}
+
+
 def process_section(index: int, count: int, lines: list[Line], title: str, terms: list[str], previous: str,
-                    gloss: glossary_mod.Glossary | None, roman: bool = False, second=()) -> dict:
+                    gloss: glossary_mod.Glossary | None, roman: bool = False, second=(),
+                    reviewing: bool | None = None) -> dict:
+    """reviewing: None for a plain run; True to review this part; False in a review run when Claude is not usable."""
     hearing = hearing_block(second, lines[0].start, lines[-1].end)
     out = {"index": index, "start": lines[0].start, "end": lines[-1].end, "ok": False, "summary": "",
            "turns": [], "turns_trusted": True, "notes": [], "qa": [], "unclear": [], "unconfirmed": [], "wrong_speaker": [], "rejected": [],
            "verified": False, "error": None}
+    if reviewing is not None:
+        out.update(reviewed=False, corrections=[], removed=[])
     try:
         data = ask_json(section_system(roman, bool(hearing)),
                         section_prompt(title, index, count, lines, terms, previous, hearing),
@@ -551,7 +765,21 @@ def process_section(index: int, count: int, lines: list[Line], title: str, terms
     out["turns"] = checked["turns"]
     out["turns_trusted"] = checked["turns_trusted"]
     out["wrong_speaker"].extend(checked["wrong_speaker"])
-    out["verified"] = verify(title, lines, notes, qa, hearing)
+    answer = review(title, lines, notes, qa, terms, hearing) if reviewing else None
+    result = None
+    if answer is not None:
+        trial_notes, trial_qa = copy.deepcopy(notes), copy.deepcopy(qa)  # all of the answer is applied, or none of it
+        try:
+            result = apply_review(answer, lines, trial_notes, trial_qa, gloss)
+        except Exception as e:  # noqa: BLE001  an answer the code cannot apply must not cost the lesson its notes
+            log.warning("notes: the review answer could not be applied (%s)", e)
+        else:
+            notes[:], qa[:] = trial_notes, trial_qa
+    if result is not None:
+        out.update(reviewed=True, verified=True, corrections=result["corrections"], removed=result["removed"])
+        out["wrong_speaker"].extend(result["wrong_speaker"])
+    else:
+        out["verified"] = verify(title, lines, notes, qa, hearing)
     for n in list(notes):
         if n["verdict"] == "unsupported":
             out["unconfirmed"].append({"t": n["t"], "sec": n["sec"], "text": n["text"]})
@@ -565,6 +793,64 @@ def process_section(index: int, count: int, lines: list[Line], title: str, terms
             q["answer"], q["answer_t"] = "", ""
     out.update(notes=notes, qa=qa, unclear=checked["unclear"], rejected=checked["rejected"], ok=True)
     return out
+
+
+def principles(title: str, sections: list) -> list[dict]:
+    """One call: the general rules of the lesson, grouped under short titles. [] when there is nothing or it failed."""
+    done = [s for s in sections if s["ok"]]
+    notes = sorted((n for s in done for n in s["notes"]), key=lambda n: n["sec"])
+    answers = sorted((q for s in done for q in s["qa"] if q["answer"]), key=lambda q: q["sec"])
+    if not notes and not answers:
+        return []
+    note_rows = "\n".join(f"[{n['kind']}] {n['text']} [{n['t']}]" for n in notes)
+    answer_rows = "\n".join(f"Q: {q['question']} A: {q['answer']} [{q['t']}]" for q in answers)
+    user = f"Lesson title: {title}\n\n<notes>\n{note_rows}\n</notes>\n\n<answers>\n{answer_rows}\n</answers>"
+    try:
+        data = ask_json(PRINCIPLES_SYSTEM, user, purpose="principles", validate=_principles_shape,
+                        max_tokens=PRINCIPLES_MAX_TOKENS)
+    except Exception as e:  # noqa: BLE001  the section is a bonus: the notes are written without it
+        log.warning("notes: principles failed (%s)", e)
+        return []
+    topics = []
+    for topic in data["topics"]:
+        if not isinstance(topic, dict) or not isinstance(topic.get("rules"), list):
+            continue
+        name = one_line(topic.get("title"))
+        rules = [r for r in (one_line(r) for r in topic["rules"] if isinstance(r, str)) if r][:8]
+        if name and rules:
+            topics.append({"title": name, "rules": rules})
+    return topics[:8]
+
+
+def _principles_shape(data):
+    if not isinstance(data, dict) or not isinstance(data.get("topics"), list):
+        raise ValueError("wrong shape")
+    return data
+
+
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def today() -> str:
+    """Today as '1 Dec 2026' (no locale, no leading zero)."""
+    d = datetime.date.today()
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def correction_line(c: dict) -> str:
+    why, was = _cut(one_line(c.get("why")), 240), one_line(c.get("was"))
+    kind = c.get("kind")
+    if kind == "corrected":
+        return f"- [{c['t']}] corrected: {why}" if why else f"- [{c['t']}] corrected: was \"{_cut(was, 100)}\""
+    if kind == "added":
+        return f"- [{c['t']}] added: {_cut(one_line(c.get('now')), 120)}"
+    if kind == "removed":
+        return f"- [{c['t']}] removed: {_cut(was, 120)}" + (f" ({why})" if why else "")
+    return f"- [{c['t']}] a student said it, not the teacher: {_cut(was, 120)}"
 
 
 # ---- the file --------------------------------------------------------------------------------------------
@@ -587,8 +873,24 @@ def final_summary(title: str, sections: list) -> str:
     return one_line(text) or fallback
 
 
+def review_block(review: dict) -> list[str]:
+    """The lines that follow the Summary in a review run: principles (when any) and the one italic status line."""
+    n, m = review["reviewed"], review["parts"]
+    if n == 0:
+        why = ("Claude was not available when these notes were made" if review["claude_lost"]
+               else "the review could not be completed")
+        return [f"_Not reviewed against the recording: {why}._", ""]
+    rows = []
+    if review["principles"]:
+        rows += [f"## {PRINCIPLES_HEADING}", ""]
+        for topic in review["principles"]:
+            rows += [topic["title"], *[f"- {rule}" for rule in topic["rules"]], ""]
+    done = f"_Checked against the recording on {review['date']} ({review['hearings']})"
+    return rows + [done + "._" if n == m else done + f": {n} of {m} parts. The other parts were not reviewed._", ""]
+
+
 def build_markdown(title: str, source: str, summary: str, sections: list, spans: list,
-                   lesson_section: str = "", teacher: str = "") -> str:
+                   lesson_section: str = "", teacher: str = "", review: dict | None = None) -> str:
     notes = sorted((n for s in sections for n in s["notes"]), key=lambda n: n["sec"])
     qa = sorted((q for s in sections for q in s["qa"]), key=lambda q: q["sec"])
 
@@ -596,7 +898,8 @@ def build_markdown(title: str, source: str, summary: str, sections: list, spans:
         return [n for n in notes if n["kind"] == kind]
 
     def item(n, prefix="- ") -> str:
-        return f"{prefix}{n['text']} [{n['t']}]"
+        return (f"{prefix}{'(added) ' if n.get('added') else ''}{n['text']}"
+                f"{' (corrected)' if n.get('corrected') else ''} [{n['t']}]")
 
     def block(heading, rows):
         return [f"## {heading}", "", *rows, ""]
@@ -608,6 +911,8 @@ def build_markdown(title: str, source: str, summary: str, sections: list, spans:
         out.append(f"Teacher: {one_line(teacher)}")
     out.append("")
     out += block("Summary", [summary])
+    if review is not None:
+        out += review_block(review)
     out += block("Key points", [item(n) for n in of("point")] or ["- No teaching points were found in this lesson."])
     if of("step"):
         out += block("Step-by-step process", [item(n, f"{i}. ") for i, n in enumerate(of("step"), 1)])
@@ -620,9 +925,10 @@ def build_markdown(title: str, source: str, summary: str, sections: list, spans:
     if qa:
         rows = []
         for q in qa:
-            rows.append(f"- **Q [{q['t']}]** {q['question']}")
-            rows.append(f"  **A [{q['answer_t']}]** {q['answer']}" if q["answer"] and q["answer_t"]
-                        else f"  **A** {q['answer']}" if q["answer"] else "  **A** No clear answer in the recording.")
+            rows.append(f"- **Q [{q['t']}]** {'(added) ' if q.get('added') else ''}{q['question']}")
+            rows.append((f"  **A [{q['answer_t']}]** {q['answer']}" if q["answer"] and q["answer_t"]
+                         else f"  **A** {q['answer']}" if q["answer"] else "  **A** No clear answer in the recording.")
+                        + (" (corrected)" if q.get("corrected") else ""))
         out += block("Questions from students", rows)
     rows = [f"- [{u['t']} to {u['until']}] the recording could not be transcribed" for u in sorted(spans, key=lambda u: u["sec"])]
     model = [u for s in sections for u in s["unclear"]]
@@ -633,6 +939,10 @@ def build_markdown(title: str, source: str, summary: str, sections: list, spans:
              for u in sorted((u for s in sections for u in s["unconfirmed"]), key=lambda u: u["sec"])]
     if rows:
         out += block("Unclear in the recording", rows)
+    if review is not None and review["reviewed"]:
+        found = sorted(review["corrections"], key=lambda c: c["sec"])
+        out += block(f"Corrections ({review['date']})", [correction_line(c) for c in found]
+                     or ["- None. Every note matched the recording."])
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -645,14 +955,17 @@ def summarize(md: Path) -> Path:
     spans = [{"sec": l.start, "t": writer.fmt_ts(l.start), "until": writer.fmt_ts(l.end)} for l in lines if l.unclear]
     speech = [l for l in lines if not l.unclear]
     sections: list[dict] = []
+    # decided once, before the parts; a recording with no speech has nothing to review
+    reviewing_run = bool(speech) and llm.review_state() in ("ok", "fake", "unusable")
     if speech:
         parts = make_sections(lines, speed=lesson["speed"])
         previous = ""
         for i, part in enumerate(parts):
             if not any(not l.unclear for l in part):
                 continue
+            extra = {"reviewing": llm.can_review()} if reviewing_run else {}
             result = process_section(i, len(parts), part, title, gloss.terms, previous, gloss,
-                                     lesson["roman"], lesson["second"])
+                                     lesson["roman"], lesson["second"], **extra)
             sections.append(result)
             previous = result["summary"] or previous
         failed = [s for s in sections if not s["ok"]]
@@ -662,12 +975,23 @@ def summarize(md: Path) -> Path:
     else:
         summary = "No speech could be read in this recording."
     out = md.with_name(md.stem + "-notes.md")
-    text = build_markdown(title, md.name, summary, sections, spans,
-                          lesson_section=lesson["lesson_section"], teacher=lesson["teacher"])
-    out.write_text(text, encoding="utf-8")
     record = {"v": 1, "lesson": title, "source": md.name, "summary": summary, "unclear_spans": spans,
               "script": "roman" if lesson["roman"] else "urdu", "second_hearing": bool(lesson["second"]),
               "sections": sections}
+    review_info = None
+    if reviewing_run:
+        done = [s for s in sections if s["ok"]]
+        n = sum(1 for s in done if s["reviewed"])
+        topics = principles(title, sections) if n > 0 and llm.can_review() else []
+        review_info = {"date": today(), "hearings": "both hearings" if lesson["second"] else "one hearing",
+                       "reviewed": n, "parts": len(done), "principles": topics,
+                       "claude_lost": llm.review_state() == "unusable",
+                       "corrections": sorted((c for s in sections for c in s["corrections"]), key=lambda c: c["sec"])}
+        record.update(reviewed="all" if n and n == len(done) else "some" if n else "none", reviewer=llm.review_model(),
+                      reviewed_on=review_info["date"], corrections=review_info["corrections"], principles=topics)
+    text = build_markdown(title, md.name, summary, sections, spans,
+                          lesson_section=lesson["lesson_section"], teacher=lesson["teacher"], review=review_info)
+    out.write_text(text, encoding="utf-8")
     out.with_suffix(".json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     return out
 

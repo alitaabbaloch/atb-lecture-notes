@@ -99,6 +99,14 @@ def test_the_add_on_writes_notes_when_switched_on(auto_notes, client, webm20):
     assert (client.env["data"] / job["notes"]).exists()
 
 
+def test_the_review_runs_in_the_pipeline(auto_notes, client, webm20, monkeypatch):
+    monkeypatch.setenv("ATB_FAKE_REVIEW", "1")
+    job = upload(client, webm20)
+    assert job["status"] == "done" and job["notes"] and job["notes_error"] is None
+    text = (client.env["data"] / job["notes"]).read_text(encoding="utf-8")
+    assert "## Principles and tips" in text and "- Fake rule one." in text and "## Corrections (" in text
+
+
 def test_old_config_keys_are_ignored(env):
     import config
     env["app"].mkdir(parents=True)
