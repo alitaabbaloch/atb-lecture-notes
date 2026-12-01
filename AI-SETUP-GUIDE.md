@@ -37,7 +37,7 @@ A student who wants written transcripts of lessons they watch in their browser. 
 
 ATB Lecture Notes records the sound of one browser tab and turns it into a written transcript on the person's own Mac.
 
-- **A Chrome extension** records the tab's sound. It does not read what is on the page. It does read the tab's title, to suggest a lesson name, and the tab's address, which is saved at the top of the transcript. Its only connection is to this same computer (`127.0.0.1`, port 8765).
+- **A Chrome extension** records the tab's sound. It does not read what is on the page. It does read the tab's title, to suggest a course name, and the tab's address, which is saved at the top of the transcript. Its only connection is to this same computer (`127.0.0.1`, port 8765).
 - **A small program on the Mac** (called the server) receives the sound and writes the transcript. The extension starts it when needed.
 - **A speech model** (1.6 GB, downloaded once) does the listening. It is made for Urdu or Hindi speech mixed with English, and it writes Roman Urdu: Urdu in English letters, with Hindi-style spelling such as "nahin" and "vah".
 - **Lessons stay on the Mac.** The tool sends no lesson sound and no lesson text to any online service. It uses the internet only to fetch its own parts: the packages and the speech model during the install, and a version check with the model's download site each time the optional second hearing runs.
@@ -136,8 +136,8 @@ Chrome may show a note about developer mode. That is expected: the extension is 
 ### Step 5: a one minute test
 
 1. They open any page with someone talking (a short video is fine) and play it.
-2. They click the ATB Lecture Notes icon. A small panel opens. It has a server button at the top right, the fields **course**, **lesson** and **speed**, a button **Record this tab**, and a list called **queue** at the bottom.
-3. The lesson field already holds the tab's title. They replace it with `First test`, type `Test` in course, and set speed to the speed the video is playing at (normally `1x`).
+2. They click the ATB Lecture Notes icon. A small panel opens. It has a server button at the top right, the fields **course**, **section**, **lesson**, **teacher** and **speed**, a button **Record this tab**, and a list called **queue** at the bottom.
+3. The course field already holds the tab's title. They replace it with `Test`, type `First test` in lesson, leave section and teacher empty, and set speed to the speed the video is playing at (normally `1x`).
 4. They click **Record this tab**. The server button goes from `[ server off ]` to `[ starting ]` to `[ server on ]`. The first start can take 20 seconds. A timer runs, and the sound keeps playing as usual.
 5. After about a minute they click **Stop and transcribe**.
 6. Under queue the lesson shows `transcribing`, then `done` and the path of the file.
@@ -152,11 +152,15 @@ macOS may ask once whether Chrome may access the Documents folder. The answer is
 
 The person opens the lesson and plays it as usual. Then, in the panel:
 
-- **course**: the name of the whole course. They type it the first time and pick it from the list after that. Spelled differently, it becomes a second course. The field shows the last course used.
-- **lesson**: the title of this one lesson. The field is filled in with the tab's title, so they check it and correct it.
+- **course**: the name of the whole course. The field is filled in with the tab's title, so they check it and correct it. They can also pick a course from the list. Spelled differently, it becomes a second course.
+- **section**: optional. The topic or series this lesson belongs to, for example one topic taught in three parts. The field shows the last section used for that course.
+- **lesson**: the title of this one lesson. The field starts empty. Left empty, the lesson is saved as "Lesson".
+- **teacher**: optional. Who teaches this lesson. The field shows the last teacher used for that course.
 - **speed**: the speed the video is playing at, from `1x` to `2x`. The tool slows the sound back to normal before it listens, so a wrong value gives a worse transcript. One speed for the whole lesson. The panel remembers the speed of each course.
 
-The common mistake is swapping course and lesson. Check both fields with them before they press Record. The fields lock while it records.
+Check course and lesson with them before they press Record: the tab's title is not always the course name. The fields lock while it records.
+
+Section and teacher change no file or folder name. They are written at the top of the transcript, shown in the queue, and passed on to the for-AI file.
 
 Then **Record this tab** at the start and **Stop and transcribe** at the end. While it records:
 
@@ -186,7 +190,7 @@ Everything is in `~/Documents/ATB Lecture Notes/`:
 
 - In these names, `<course>` and `<lesson>` are the names typed in the panel, with spaces turned into hyphens and punctuation removed.
 - Lessons of a course are numbered 01, 02, 03 as their transcripts are written.
-- The transcript starts with a block of details: course, lesson, the lesson's web address, date, length and speed. If they share a transcript with someone, they may want to delete the address line first.
+- The transcript starts with a block of details: course, section, lesson, teacher, the lesson's web address, date, length and speed. If they share a transcript with someone, they may want to delete the address line first.
 - In the text, `[unclear until 12:40]` marks a stretch the model could not transcribe, and `(?)` marks a word it could not make out.
 - The file ends with the same words again as one paragraph, under `## Plain text`.
 

@@ -57,9 +57,11 @@ For people who are comfortable with Terminal. Every step is explained in more de
 
 1. Open your lesson in Chrome and play it.
 2. Click the **ATB Lecture Notes** icon.
-3. Check the three fields:
-   - **course:** the name of the whole course. Pick it from the list after the first time.
+3. Fill in the fields:
+   - **course:** the name of the whole course. It is filled in from the tab's title. Correct it if needed.
+   - **section:** optional. The topic or series this lesson belongs to, for example one topic taught in several parts.
    - **lesson:** the title of this lesson.
+   - **teacher:** optional. Who is teaching.
    - **speed:** the speed your video is playing at.
 4. Click **Record this tab**. You still hear the lesson as usual.
 5. At the end, click **Stop and transcribe**.

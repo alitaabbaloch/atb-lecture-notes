@@ -41,6 +41,9 @@ let flashNote = null;        // { text, kind, until }
 let level = [];
 let wasRecording = null;
 let speeds = {};
+let sections = {};          // course name -> last section used
+let teachers = {};          // course name -> last teacher used
+let courseList = [];        // from the server: { name, sections, teachers }
 let coursesLoaded = false;
 let busy = false;
 let ticks = 0;
@@ -147,6 +150,7 @@ async function loadCourses() {
     const res = await api('/courses');
     if (!res.ok) return;
     const list = await res.json();
+    courseList = Array.isArray(list) ? list : [];
     const box = $('courses');
     box.replaceChildren(...list.map((c) => {
       const opt = document.createElement('option');
@@ -154,7 +158,27 @@ async function loadCourses() {
       return opt;
     }));
     coursesLoaded = true;
+    refreshSuggestions();
   } catch { /* try again on the next server check */ }
+}
+
+function fillList(id, values) {
+  $(id).replaceChildren(...values.map((v) => {
+    const opt = document.createElement('option');
+    opt.value = v;
+    return opt;
+  }));
+}
+
+function refreshSuggestions() {
+  const name = $('course').value.trim().toLowerCase();
+  const current = name ? courseList.find((c) => String(c.name || '').trim().toLowerCase() === name) : null;
+  fillList('sections', current && Array.isArray(current.sections) ? current.sections : []);
+  const all = [];
+  const add = (c) => { for (const t of (Array.isArray(c.teachers) ? c.teachers : [])) if (!all.includes(t)) all.push(t); };
+  if (current) add(current);
+  for (const c of courseList) if (c !== current) add(c);
+  fillList('teachers', all);
 }
 
 // ---------- recorder state ----------
@@ -203,6 +227,8 @@ function segBar(fraction) {
 function jobRow(job) {
   const li = el('li', `job ${job.status}`);
   li.append(el('div', 'job-title', job.lesson || 'Untitled lesson'));
+  const sub = [job.section, job.teacher].filter(Boolean).join(' \u00b7 ');
+  if (sub) li.append(el('div', 'job-sub', sub));
 
   let fraction = null;
   let label = 'working';
@@ -268,7 +294,7 @@ function jobRow(job) {
 }
 
 function renderQueue() {
-  const key = JSON.stringify(jobs.map((j) => [j.id, j.status, j.progress, j.output, j.recovered, j.notes_error, j.stalled, j.sid, !rec.recording && !(rec.pendingChunks > 0)]));
+  const key = JSON.stringify(jobs.map((j) => [j.id, j.status, j.progress, j.section, j.teacher, j.output, j.recovered, j.notes_error, j.stalled, j.sid, !rec.recording && !(rec.pendingChunks > 0)]));
   $('queue-title').textContent = `queue ${pad(jobs.length)}`;
   $('queue-empty').hidden = jobs.length > 0;
   $('queue-empty').textContent = server === 'on' ? 'no lessons yet' : 'the queue shows when the server is on';
@@ -308,10 +334,12 @@ function render() {
     wasRecording = recording;
     if (recording) {
       $('course').value = rec.course || '';
+      $('section').value = rec.section || '';
       $('lesson').value = rec.lesson || '';
+      $('teacher').value = rec.teacher || '';
       $('speed').value = String(rec.speed || 1);
     }
-    for (const id of ['course', 'lesson', 'speed']) $(id).disabled = recording;
+    for (const id of ['course', 'section', 'lesson', 'teacher', 'speed']) $(id).disabled = recording;
   }
   $('idle').hidden = recording;
   $('live').hidden = !recording;
@@ -333,15 +361,21 @@ async function onRecord() {
   busy = true;
   $('record').disabled = true;
   const course = $('course').value.trim() || 'Course';
+  const section = $('section').value.trim();
+  const teacher = $('teacher').value.trim();
   const meta = {
     course,
+    section,
     lesson: $('lesson').value.trim() || 'Lesson',
+    teacher,
     url: tab.url || '',
     speed: Number($('speed').value) || 1,
   };
   endedSeen = false;
   speeds[course] = $('speed').value;
-  chrome.storage.local.set({ course, speeds });
+  sections[course] = section;
+  teachers[course] = teacher;
+  chrome.storage.local.set({ course, speeds, sections, teachers });
 
   const res = await send({ target: 'background', type: 'start', tabId: tab.id, meta });
   if (!res) flash(TEXT.noExtension);
@@ -380,9 +414,21 @@ async function onServerButton() {
   render();
 }
 
+// What was remembered for a course: its exact name first, then the same name in another letter case.
+function remembered(map, name) {
+  if (Object.prototype.hasOwnProperty.call(map, name)) return map[name];
+  const low = name.toLowerCase();
+  const key = Object.keys(map).find((k) => k.trim().toLowerCase() === low);
+  return key === undefined ? undefined : map[key];
+}
+
 function onCourseChange() {
-  const saved = speeds[$('course').value.trim()];
+  const name = $('course').value.trim();
+  const saved = remembered(speeds, name);
   if (saved) $('speed').value = saved;
+  $('section').value = remembered(sections, name) || '';
+  $('teacher').value = remembered(teachers, name) || '';
+  refreshSuggestions();
 }
 
 // ---------- loop ----------
@@ -410,16 +456,18 @@ async function init() {
   $('stop').addEventListener('click', onStop);
   $('server').addEventListener('click', onServerButton);
   $('course').addEventListener('change', onCourseChange);
-
-  const stored = await chrome.storage.local.get(['course', 'speeds']);
-  speeds = stored.speeds || {};
-  $('course').value = stored.course || '';
-  onCourseChange();
+  $('course').addEventListener('input', refreshSuggestions);
 
   try {
     [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   } catch { tab = null; }
-  $('lesson').value = titleFromTab(tab && tab.title);
+  const stored = await chrome.storage.local.get(['course', 'speeds', 'sections', 'teachers']);
+  speeds = stored.speeds || {};
+  sections = stored.sections || {};
+  teachers = stored.teachers || {};
+  $('course').value = titleFromTab(tab && tab.title) || stored.course || '';
+  $('lesson').value = '';
+  onCourseChange();
 
   tick();
 }

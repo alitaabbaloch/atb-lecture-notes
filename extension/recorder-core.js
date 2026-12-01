@@ -166,6 +166,8 @@ export class Recorder {
       sid: null,
       course: meta.course || '',
       lesson: meta.lesson || '',
+      section: meta.section || '',
+      teacher: meta.teacher || '',
       url: meta.url || '',
       speed: Number(meta.speed) || 1,
       startedAt: new Date().toISOString(),
@@ -246,6 +248,8 @@ export class Recorder {
       clientId: active ? active.clientId : null,
       course: meta ? meta.course : null,
       lesson: meta ? meta.lesson : null,
+      section: meta ? meta.section : null,
+      teacher: meta ? meta.teacher : null,
       speed: meta ? meta.speed : null,
       startedAt: meta ? Date.parse(meta.startedAt) : null,
       level: this._level,
@@ -362,6 +366,7 @@ export class Recorder {
             const res = await this._http('POST', '/sessions', {
               json: {
                 client_session_id: clientId, course: s.course, lesson: s.lesson,
+                section: s.section || '', teacher: s.teacher || '',
                 url: s.url, speed: s.speed, started_at: s.startedAt,
               },
             });

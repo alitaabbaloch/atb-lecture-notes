@@ -242,3 +242,17 @@ def test_cli_never_overwrites_an_existing_backup(tmp_path):
     again = run_cli(tmp_path, js)  # a second run is harmless and keeps the true Urdu
     assert again.returncode == 0
     assert json.loads(js.read_text(encoding="utf-8"))["segments"][0]["urdu"] == urdu(0)
+
+
+def test_rewrite_keeps_section_and_teacher_lines(tmp_path):
+    lines = [urdu(0), "plain"]
+    res = {"text": " ".join(lines), "language": "ur",
+           "segments": [{"id": i, "start": i * 4.0, "end": i * 4.0 + 3, "text": " " + t} for i, t in enumerate(lines)]}
+    meta = {**META, "duration": 75, "section": "Link building", "teacher": "Sample Teacher"}
+    md, js, _ = writer.write_transcript(tmp_path / "data", "C", "L", res, meta)
+    r = run_cli(tmp_path, tmp_path / "data" / js)
+    assert r.returncode == 0, r.stderr
+    after = (tmp_path / "data" / md).read_text(encoding="utf-8").splitlines()
+    assert after[after.index("course: C") + 1] == "section: Link building"
+    assert after[after.index("lesson: L") + 1] == "teacher: Sample Teacher"
+    assert "script: roman" in after

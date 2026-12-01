@@ -183,7 +183,8 @@ def convert_file(json_path: Path, chat=None) -> tuple[Path, int]:
         backup.write_text(md.read_text(encoding="utf-8"), encoding="utf-8")
     meta = {"url": front.get("url"), "recorded": front.get("recorded"), "duration": _seconds(front.get("duration", "")),
             "model": front.get("model"), "language": front.get("language") or result.get("language"),
-            "audio": front.get("audio"), "speed": front.get("speed"), "engine": front.get("engine")}
+            "audio": front.get("audio"), "speed": front.get("speed"), "engine": front.get("engine"),
+            "section": front.get("section"), "teacher": front.get("teacher")}
     writer.write_transcript(md.parent, front.get("course", ""), front.get("lesson", md.stem), new, meta,
                             existing_md=md.name)
     return md, new["quality"]["roman_failed_lines"]

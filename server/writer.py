@@ -63,7 +63,8 @@ def write_transcript(data_dir: Path, course: str, lesson: str, result: dict, met
                      existing_md: str | None = None) -> tuple[str, str, int]:
     """Write the transcript and the raw engine result. Returns (md path, json path, NN), paths relative to data_dir.
 
-    meta keys: url, recorded, duration, model, language, audio, speed, engine.
+    meta keys: url, recorded, duration, model, language, audio, speed, engine, section, teacher
+    (the last two are optional; a header line is written only when the value is not empty).
     If existing_md is given (a re-run of the same lesson) the same file names are reused.
     """
     if existing_md and (data_dir / existing_md).parent.exists():
@@ -82,7 +83,9 @@ def write_transcript(data_dir: Path, course: str, lesson: str, result: dict, met
     lines = [
         "---",
         f"course: {one_line(course)}",
+        *([f"section: {one_line(meta.get('section'))}"] if one_line(meta.get("section")) else []),
         f"lesson: {one_line(lesson)}",
+        *([f"teacher: {one_line(meta.get('teacher'))}"] if one_line(meta.get("teacher")) else []),
         f"url: {one_line(meta.get('url'))}",
         f"recorded: {one_line(meta.get('recorded'))}",
         f"duration: {fmt_ts(duration)}",

@@ -30,6 +30,8 @@ def main() -> int:
     p.add_argument("--file", required=True)
     p.add_argument("--course", default="Demo course")
     p.add_argument("--lesson", default="Demo lesson")
+    p.add_argument("--section", default="", help="optional section of the lesson")
+    p.add_argument("--teacher", default="", help="optional teacher of the lesson")
     p.add_argument("--speed", type=float, default=1.0, help="playback speed recorded in the lesson")
     p.add_argument("--chunk-bytes", type=int, default=30000)
     p.add_argument("--stop-after", type=int, metavar="N", help="exit after N chunks without finishing")
@@ -41,6 +43,7 @@ def main() -> int:
     client_id = a.resume or uuid.uuid4().hex
     code, session = call(a.port, "POST", "/sessions", json.dumps({
         "client_session_id": client_id, "course": a.course, "lesson": a.lesson, "url": "http://example.invalid/lesson",
+        "section": a.section, "teacher": a.teacher,
         "speed": a.speed, "started_at": int(time.time() * 1000)}).encode(), {"Content-Type": "application/json"})
     if code != 200:
         print(f"could not create session: {code} {session}", file=sys.stderr)

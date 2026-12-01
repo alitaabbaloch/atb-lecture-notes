@@ -756,3 +756,24 @@ def test_the_glossary_reaches_the_second_hearing(tmp_path, monkeypatch):
 
 def glossary_mod_load(md):
     return summarize.glossary_mod.load(md.parent / "glossary.txt")
+
+
+def test_notes_show_section_and_teacher_after_the_source_line(tmp_path):
+    md = make_lesson(tmp_path, texts(9))
+    md.write_text(md.read_text(encoding="utf-8").replace(
+        "lesson: Lesson\n", "lesson: Lesson\nteacher: Sample Teacher\n").replace(
+        "course: C\n", "course: C\nsection: Link building\n"), encoding="utf-8")
+    lesson = summarize.load_lesson(md)
+    assert lesson["lesson_section"] == "Link building" and lesson["teacher"] == "Sample Teacher"
+    text = read(summarize.summarize(md))
+    assert text.startswith("# Lesson - Notes\n\nSource transcript: 01-Lesson.md\nSection: Link building\n"
+                           "Teacher: Sample Teacher\n\n## Summary\n")
+
+
+def test_notes_are_unchanged_without_section_and_teacher(tmp_path):
+    md = make_lesson(tmp_path, texts(9))
+    lesson = summarize.load_lesson(md)
+    assert lesson["lesson_section"] == "" and lesson["teacher"] == ""
+    text = read(summarize.summarize(md))
+    assert "Section:" not in text and "Teacher:" not in text
+    assert text.startswith("# Lesson - Notes\n\nSource transcript: 01-Lesson.md\n\n## Summary\n")

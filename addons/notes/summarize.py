@@ -197,6 +197,18 @@ def playback_speed(data: dict) -> float:
     return speed if 0.25 <= speed <= 4.0 else 1.0
 
 
+def header_value(md: Path, key: str) -> str:
+    """One value from the transcript header (the text before '## Transcript'); empty when absent."""
+    try:
+        text = md.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    start = re.search(r"^## Transcript\s*$", text, re.M)
+    head = text[:start.start()] if start else text
+    m = re.search(rf"^{key}:[ \t]*(.*)$", head, re.M)
+    return m.group(1).strip() if m else ""
+
+
 def load_lesson(md: Path, gloss: glossary_mod.Glossary | None = None) -> dict:
     """{"title", "lines": [Line], "duration", "speed", "roman", "second"}. The .json is optional; the old shape (no "v") counts as clean."""
     title, body = transcript_body(md)
@@ -248,7 +260,8 @@ def load_lesson(md: Path, gloss: glossary_mod.Glossary | None = None) -> dict:
                 break
     duration = data.get("duration") or (lines[-1].end if lines else 0)
     return {"title": title, "lines": lines, "duration": duration, "speed": playback_speed(data),
-            "roman": is_roman(lines), "second": load_second(md, gloss)}
+            "roman": is_roman(lines), "second": load_second(md, gloss),
+            "lesson_section": header_value(md, "section"), "teacher": header_value(md, "teacher")}
 
 
 # ---- sections --------------------------------------------------------------------------------------------
@@ -574,7 +587,8 @@ def final_summary(title: str, sections: list) -> str:
     return one_line(text) or fallback
 
 
-def build_markdown(title: str, source: str, summary: str, sections: list, spans: list) -> str:
+def build_markdown(title: str, source: str, summary: str, sections: list, spans: list,
+                   lesson_section: str = "", teacher: str = "") -> str:
     notes = sorted((n for s in sections for n in s["notes"]), key=lambda n: n["sec"])
     qa = sorted((q for s in sections for q in s["qa"]), key=lambda q: q["sec"])
 
@@ -587,7 +601,12 @@ def build_markdown(title: str, source: str, summary: str, sections: list, spans:
     def block(heading, rows):
         return [f"## {heading}", "", *rows, ""]
 
-    out = [f"# {one_line(title)} - Notes", "", f"Source transcript: {source}", ""]
+    out = [f"# {one_line(title)} - Notes", "", f"Source transcript: {source}"]
+    if one_line(lesson_section):
+        out.append(f"Section: {one_line(lesson_section)}")
+    if one_line(teacher):
+        out.append(f"Teacher: {one_line(teacher)}")
+    out.append("")
     out += block("Summary", [summary])
     out += block("Key points", [item(n) for n in of("point")] or ["- No teaching points were found in this lesson."])
     if of("step"):
@@ -643,7 +662,9 @@ def summarize(md: Path) -> Path:
     else:
         summary = "No speech could be read in this recording."
     out = md.with_name(md.stem + "-notes.md")
-    out.write_text(build_markdown(title, md.name, summary, sections, spans), encoding="utf-8")
+    text = build_markdown(title, md.name, summary, sections, spans,
+                          lesson_section=lesson["lesson_section"], teacher=lesson["teacher"])
+    out.write_text(text, encoding="utf-8")
     record = {"v": 1, "lesson": title, "source": md.name, "summary": summary, "unclear_spans": spans,
               "script": "roman" if lesson["roman"] else "urdu", "second_hearing": bool(lesson["second"]),
               "sections": sections}

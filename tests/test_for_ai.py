@@ -94,3 +94,34 @@ def test_empty_transcript():
     text = for_ai.build("T", {"segments": [], "issues": []})
     assert text.count("=== PART 1 of 1: 00:00 to 00:00 ===") == 1
     assert text.endswith("TRANSCRIPT\n") and "[00:" not in text.split("=== PART 1")[1]
+
+
+def test_facts_line_sits_under_the_title():
+    facts = {"course": "Demo Course", "section": "Link building", "teacher": "Sample Teacher"}
+    text = for_ai.build("Lesson One", RESULT, facts=facts)
+    assert text.startswith("# Lesson One: transcript for an AI chat\n\n"
+                           "Course: Demo Course | Section: Link building | Teacher: Sample Teacher\n\nHow to use")
+
+
+def test_facts_line_lists_only_the_parts_that_are_set():
+    only_section = for_ai.build("T", RESULT, facts={"course": "Demo Course", "section": "Link building", "teacher": ""})
+    assert "\n\nCourse: Demo Course | Section: Link building\n\nHow to use" in only_section
+    only_teacher = for_ai.build("T", RESULT, facts={"course": "", "section": "", "teacher": "Sample Teacher"})
+    assert "\n\nTeacher: Sample Teacher\n\nHow to use" in only_teacher
+
+
+def test_no_facts_line_without_section_and_teacher():
+    plain = for_ai.build("Lesson One", RESULT)
+    assert for_ai.build("Lesson One", RESULT, facts={"course": "Demo Course", "section": "", "teacher": ""}) == plain
+    assert for_ai.build("Lesson One", RESULT, facts={}) == plain
+    assert "Course:" not in plain
+
+
+def test_facts_are_read_from_the_transcript_header(tmp_path):
+    md = tmp_path / "01-lesson-one.md"
+    md.write_text("---\ncourse: Demo Course\nsection: Link building\nlesson: Lesson One\nteacher: Sample Teacher\n---\n",
+                  encoding="utf-8")
+    assert for_ai.facts_of(md) == {"course": "Demo Course", "section": "Link building", "teacher": "Sample Teacher"}
+    assert for_ai.facts_of(tmp_path / "missing.md") == {"course": "", "section": "", "teacher": ""}
+    out = for_ai.write(md, RESULT)
+    assert "Course: Demo Course | Section: Link building | Teacher: Sample Teacher" in out.read_text(encoding="utf-8")

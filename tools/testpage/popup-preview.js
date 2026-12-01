@@ -28,7 +28,7 @@ const jobsFor = () => {
   if (!fake.serverOn) return [];
   if (['recording', 'silent'].includes(mode)) {
     return [
-      { id: 'j2', lesson: 'Content coverage and grouping', status: 'transcribing', progress: 0.64, progress_estimated: true },
+      { id: 'j2', lesson: 'Content coverage and grouping', status: 'transcribing', progress: 0.64, progress_estimated: true, section: 'Link building', teacher: 'Sample Teacher' },
       { id: 'j1', lesson: 'Keyword research basics', status: 'done', progress: 1, output: 'notes/sample-course/01-keyword-research-basics.md' },
     ];
   }
@@ -54,7 +54,10 @@ window.fetch = async (input, init = {}) => {
     if (fake.older) return json({ ok: true, app: 'something-else' });
     return json({ ok: true, app: 'atb-lecture-notes', version: '1.0.0', api: 2, queue: { recording: 0, queued: 0, running: 0 } });
   }
-  if (path === '/courses') return json([{ id: 1, name: 'Sample course', slug: 'sample-course', lessons: 4 }, { id: 2, name: 'Another course', slug: 'another-course', lessons: 0 }]);
+  if (path === '/courses') return json([
+    { id: 1, name: 'Sample course', slug: 'sample-course', lessons: 4, sections: ['Link building', 'Keyword research'], teachers: ['Sample Teacher'] },
+    { id: 2, name: 'Another course', slug: 'another-course', lessons: 0, sections: [], teachers: ['Other Teacher'] },
+  ]);
   if (path.startsWith('/jobs?')) return json(jobs);
   const retry = path.match(/^\/jobs\/([^/]+)\/retry$/);
   const fin = path.match(/^\/sessions\/([^/]+)\/finish$/);
@@ -70,7 +73,8 @@ window.fetch = async (input, init = {}) => {
 };
 
 // ---- fake chrome ----
-const store = {};
+// section and teacher are remembered per course, like the real popup keeps them
+const store = { sections: { 'Sample course': 'Link building' }, teachers: { 'Sample course': 'Sample Teacher' } };
 const level = () => Math.min(1, Math.max(0.02, 0.35 + 0.3 * Math.sin(Date.now() / 300) + 0.15 * (Math.random() - 0.5)));
 
 async function background(msg) {
@@ -81,6 +85,8 @@ async function background(msg) {
         recording: fake.recording,
         course: 'Sample course',
         lesson: 'Content coverage and grouping',
+        section: 'Link building',
+        teacher: 'Sample Teacher',
         speed: fake.speed,
         startedAt: fake.startedAt,
         level: fake.recording && !fake.silentMs ? level() : 0.01,
@@ -96,6 +102,7 @@ async function background(msg) {
       fake.recording = true;
       fake.startedAt = Date.now();
       fake.speed = msg.meta.speed;
+      window.__lastMeta = msg.meta;   // a test can read what the popup sent
       return { ok: true };
     case 'stop':
       fake.recording = false;
@@ -127,7 +134,7 @@ window.chrome = {
     },
   },
   tabs: {
-    query: async () => [{ id: 1, title: 'Content coverage and grouping - Example Academy', url: 'https://example.com/lesson/3' }],
+    query: async () => [{ id: 1, title: 'Sample course - Example Academy', url: 'https://example.com/lesson/3' }],
   },
 };
 

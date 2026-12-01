@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS courses(id INTEGER PRIMARY KEY, name TEXT, slug TEXT 
 CREATE TABLE IF NOT EXISTS lessons(id INTEGER PRIMARY KEY, course_id INTEGER, number INTEGER, title TEXT, slug TEXT,
   url TEXT, source TEXT DEFAULT 'v2', audio_path TEXT, md_path TEXT, json_path TEXT, notes_path TEXT,
   duration REAL, speed REAL DEFAULT 1, language TEXT, recorded_at TEXT, status TEXT, quality TEXT,
-  created_at REAL, updated_at REAL);
+  created_at REAL, updated_at REAL, section TEXT DEFAULT '', teacher TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS sessions(sid TEXT PRIMARY KEY, client_id TEXT UNIQUE, lesson_id INTEGER, state TEXT,
   part_path TEXT, received_bytes INTEGER DEFAULT 0, last_chunk_at REAL, recovered INTEGER DEFAULT 0, created_at REAL,
   stale_after REAL, finish_reason TEXT);
@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS sessions_lesson ON sessions(lesson_id);
 """
 
 LESSON_COLUMNS = {"course_id", "number", "title", "slug", "url", "audio_path", "md_path", "json_path",
-                  "notes_path", "duration", "speed", "language", "recorded_at", "status", "quality"}
+                  "notes_path", "duration", "speed", "language", "recorded_at", "status", "quality", "section", "teacher"}
 SESSION_COLUMNS = {"state", "part_path", "received_bytes", "last_chunk_at", "recovered", "stale_after",
                    "finish_reason"}
 JOB_COLUMNS = {"state", "stage", "progress", "attempts", "error", "started_at", "finished_at", "meta"}
@@ -47,6 +47,10 @@ class Store:
         for name, kind in (("stale_after", "REAL"), ("finish_reason", "TEXT")):  # databases from before these existed
             if name not in columns:
                 self.conn().execute(f"ALTER TABLE sessions ADD COLUMN {name} {kind}")
+        columns = {r["name"] for r in self.conn().execute("PRAGMA table_info(lessons)")}
+        for name in ("section", "teacher"):  # databases from before these existed
+            if name not in columns:
+                self.conn().execute(f"ALTER TABLE lessons ADD COLUMN {name} TEXT DEFAULT ''")
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "c", None)
@@ -95,16 +99,30 @@ class Store:
         rows = self.conn().execute(
             "SELECT c.id, c.name, c.slug, (SELECT COUNT(*) FROM lessons l WHERE l.course_id=c.id AND l.status!='empty')"
             " AS lessons FROM courses c ORDER BY c.name").fetchall()
-        return [dict(r) for r in rows]
+        out = [dict(r) for r in rows]
+        for course in out:
+            course["sections"], course["teachers"] = [], []
+            seen = {"section": set(), "teacher": set()}
+            lessons = self.conn().execute(
+                "SELECT section, teacher FROM lessons WHERE course_id=? AND status!='empty'"
+                " ORDER BY created_at DESC, id DESC", (course["id"],)).fetchall()
+            for row in lessons:
+                for key, bucket in (("section", course["sections"]), ("teacher", course["teachers"])):
+                    value = (row[key] or "").strip()
+                    if value and value not in seen[key]:
+                        seen[key].add(value)
+                        bucket.append(value)
+        return out
 
     # lessons
     def create_lesson(self, course_id: int, title: str, slug: str, url: str, speed: float, language: str,
-                      recorded_at: str, source: str = "v2") -> int:
+                      recorded_at: str, source: str = "v2", section: str = "", teacher: str = "") -> int:
         now = time.time()
         cur = self.conn().execute(
             "INSERT INTO lessons(course_id, title, slug, url, source, speed, language, recorded_at, status,"
-            " created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (course_id, title, slug, url, source, speed, language, recorded_at, "recording", now, now))
+            " created_at, updated_at, section, teacher) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (course_id, title, slug, url, source, speed, language, recorded_at, "recording", now, now,
+             section, teacher))
         return cur.lastrowid
 
     def get_lesson(self, lesson_id: int):

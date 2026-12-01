@@ -86,3 +86,20 @@ def test_missing_key_raises_clear_error(monkeypatch):
         assert "no notes AI key" in str(e)
     else:
         raise AssertionError("expected RuntimeError")
+
+
+def test_section_and_teacher_lines_sit_after_course_and_lesson(tmp_path):
+    meta = {**META, "section": "Link building", "teacher": "Sample Teacher"}
+    md, _, _ = writer.write_transcript(tmp_path, "My Course", "Lesson One", RESULT, meta)
+    lines = (tmp_path / md).read_text(encoding="utf-8").splitlines()
+    end = lines.index("---", 1)
+    keys = [l.split(":")[0] for l in lines[1:end]]
+    assert keys[:5] == ["course", "section", "lesson", "teacher", "url"]
+    assert "section: Link building" in lines and "teacher: Sample Teacher" in lines
+
+
+def test_no_section_or_teacher_line_when_empty(tmp_path):
+    for meta in (META, {**META, "section": "", "teacher": "  "}, {**META, "section": None, "teacher": None}):
+        md, _, _ = writer.write_transcript(tmp_path / str(len(str(meta))), "My Course", "Lesson One", RESULT, meta)
+        text = (tmp_path / str(len(str(meta))) / md).read_text(encoding="utf-8")
+        assert "section:" not in text and "teacher:" not in text

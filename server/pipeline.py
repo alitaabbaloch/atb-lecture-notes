@@ -66,12 +66,14 @@ class Pipeline:
     # ---- sessions -------------------------------------------------------------------------------------------
 
     def open_session(self, client_id: str, course: str, lesson: str, url: str = "", speed=1, language=None,
-                     started_at=None, ext: str = ".webm") -> dict:
+                     started_at=None, ext: str = ".webm", section="", teacher="") -> dict:
         existing = self.store.session_by_client(client_id)
         if existing:
             return self.session_info(existing)
         course = clean(course, 120, "Course")
         lesson = clean(lesson, 200, "Lesson")
+        section = clean(section, 120, "")
+        teacher = clean(teacher, 80, "")
         row = self.store.course_for(course, writer.slug(course))
         try:
             speed = min(4.0, max(0.25, float(speed)))
@@ -81,7 +83,7 @@ class Pipeline:
         sid = new_id() + new_id()
         part = f"recordings/{row['slug']}/{sid}{ext}.part"
         lesson_id = self.store.create_lesson(row["id"], lesson, writer.slug(lesson), clean(url, 500, ""), speed, lang,
-                                             format_recorded(started_at))
+                                             format_recorded(started_at), section=section, teacher=teacher)
         try:
             self.store.create_session(sid, client_id, lesson_id, part, time.time() + self.cfg.stale_session_seconds)
         except Exception:  # lost a race with a concurrent create for the same client id
@@ -104,7 +106,7 @@ class Pipeline:
                 "lesson_id": session["lesson_id"]}
 
     def update_session_meta(self, sid: str, fields: dict):
-        """PATCH: course, lesson, speed. Returns the session info, or None when unknown."""
+        """PATCH: course, lesson, section, teacher, speed. Returns the session info, or None when unknown."""
         with self.lock(sid):
             session = self.store.get_session(sid)
             if session is None:
@@ -118,6 +120,10 @@ class Pipeline:
             if "lesson" in fields:
                 title = clean(fields["lesson"], 200, "Lesson")
                 changes.update(title=title, slug=writer.slug(title))
+            if "section" in fields:
+                changes["section"] = clean(fields["section"], 120, "")
+            if "teacher" in fields:
+                changes["teacher"] = clean(fields["teacher"], 80, "")
             if "speed" in fields:
                 try:
                     changes["speed"] = min(4.0, max(0.25, float(fields["speed"])))
@@ -278,6 +284,7 @@ class Pipeline:
         return {
             "id": tjob["id"] if tjob else (session["sid"] if session else str(lesson["id"])),
             "lesson_id": lesson["id"], "course": course["name"] if course else "", "lesson": lesson["title"],
+            "section": lesson["section"] or "", "teacher": lesson["teacher"] or "",
             "url": lesson["url"] or "", "created": lesson["recorded_at"], "status": status, "stage": stage,
             "progress": progress, "progress_estimated": estimated, "size_mb": round(size / 1e6, 2),
             "started": started, "finished": finished,
@@ -404,7 +411,8 @@ class Pipeline:
             result["script"] = engine.script
         meta = {"url": lesson["url"], "recorded": lesson["recorded_at"], "duration": seconds,
                 "model": getattr(engine, "label", None) or engine.model, "language": result.get("language") or language,
-                "audio": lesson["audio_path"], "speed": lesson["speed"], "engine": engine.name}
+                "audio": lesson["audio_path"], "speed": lesson["speed"], "engine": engine.name,
+                "section": lesson["section"], "teacher": lesson["teacher"]}
         md, js, number = writer.write_transcript(
             self.cfg.data_dir, course["name"], lesson["title"], result, meta,
             existing_md=lesson["md_path"] or self.find_transcript(course["slug"], lesson["audio_path"]))
@@ -483,7 +491,8 @@ class Pipeline:
             settings = primary.get("settings") or {}
             meta = {"url": lesson["url"], "recorded": lesson["recorded_at"], "duration": lesson["duration"],
                     "model": settings.get("model"), "language": primary.get("language") or language,
-                    "audio": lesson["audio_path"], "speed": lesson["speed"], "engine": settings.get("engine")}
+                    "audio": lesson["audio_path"], "speed": lesson["speed"], "engine": settings.get("engine"),
+                    "section": lesson["section"], "teacher": lesson["teacher"]}
             writer.write_transcript(self.cfg.data_dir, course["name"], lesson["title"], primary, meta,
                                     existing_md=lesson["md_path"])
             self.store.set_quality(lesson["id"], primary["quality"])

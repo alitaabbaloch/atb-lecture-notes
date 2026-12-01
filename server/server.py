@@ -145,7 +145,7 @@ def create_app() -> FastAPI:
             return JSONResponse({"error": "client_session_id is required"}, status_code=400)
         info = await run_in_threadpool(
             pipe.open_session, client_id, b.get("course"), b.get("lesson"), b.get("url", ""), b.get("speed", 1),
-            b.get("language"), b.get("started_at"))
+            b.get("language"), b.get("started_at"), section=b.get("section"), teacher=b.get("teacher"))
         return {"sid": info["sid"], "received_bytes": info["received_bytes"], "state": info["state"]}
 
     @app.get("/sessions/{sid}")

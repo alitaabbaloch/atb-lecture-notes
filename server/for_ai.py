@@ -112,8 +112,8 @@ def part_text(index: int, total: int, low: float, high: float, shown_end: float,
     return "\n".join(block)
 
 
-def build(title: str, result: dict, second: dict | None = None, terms=()) -> str:
-    """The whole text of the file."""
+def build(title: str, result: dict, second: dict | None = None, terms=(), facts: dict | None = None) -> str:
+    """The whole text of the file. facts: optional course, section, teacher shown in one line under the title."""
     duration = duration_of(result)
     n = max(1, math.ceil(duration / PART_SECONDS))
     main = text_entries(result, issues=True)
@@ -123,7 +123,14 @@ def build(title: str, result: dict, second: dict | None = None, terms=()) -> str
     ends = cuts[1:] + [duration]
     parts = [part_text(i, n, cuts[i], highs[i], ends[i], main, other) for i in range(n)]
     terms = [one_line(t) for t in terms if one_line(t)]
-    top = [f"# {one_line(title)}: transcript for an AI chat", "", HOW_TO, "", "---", "", prompt_text(result, second), ""]
+    top = [f"# {one_line(title)}: transcript for an AI chat", ""]
+    facts = facts or {}
+    if one_line(facts.get("section")) or one_line(facts.get("teacher")):
+        parts_ = [f"{label}: {one_line(facts.get(key))}"
+                  for label, key in (("Course", "course"), ("Section", "section"), ("Teacher", "teacher"))
+                  if one_line(facts.get(key))]
+        top += [" | ".join(parts_), ""]
+    top += [HOW_TO, "", "---", "", prompt_text(result, second), ""]
     if terms:
         top += ["Glossary (spell these terms exactly like this): " + ", ".join(terms), ""]
     return "\n".join(top) + "\n" + "\n\n".join(parts) + "\n"
@@ -137,11 +144,22 @@ def title_of(md_path: Path) -> str:
     return re.sub(r"^\d+-", "", md_path.stem)
 
 
+def facts_of(md_path: Path) -> dict:
+    """course, section and teacher from the first 40 lines of the transcript (empty strings when absent)."""
+    facts = {"course": "", "section": "", "teacher": ""}
+    if md_path.exists():
+        for line in md_path.read_text(encoding="utf-8").splitlines()[:40]:
+            for key in facts:
+                if line.startswith(key + ":") and not facts[key]:
+                    facts[key] = one_line(line[len(key) + 1:])
+    return facts
+
+
 def write(md_path, result: dict, second: dict | None = None, terms=()) -> Path:
     """Write <NN>-<lesson>-for-ai.md next to the transcript md_path and return its path."""
     md_path = Path(md_path)
     out = md_path.with_name(md_path.stem + "-for-ai.md")
     tmp = out.with_name(out.name + ".tmp")
-    tmp.write_text(build(title_of(md_path), result, second, terms), encoding="utf-8")
+    tmp.write_text(build(title_of(md_path), result, second, terms, facts_of(md_path)), encoding="utf-8")
     os.replace(tmp, out)
     return out
