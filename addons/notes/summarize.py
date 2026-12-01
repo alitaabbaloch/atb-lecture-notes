@@ -112,13 +112,14 @@ REVIEW_SYSTEM = """You check study notes against the lecture transcript they wer
 
 About the transcript: it is machine-made from an Urdu lecture, written in Roman letters with Hindi-style spelling or in Urdu script. English technical terms are mixed in and may be misspelled. It has no speaker labels. Students greet, say "sir", ask, describe what they did, repeat what they understood, propose, and thank. The teacher answers, explains, corrects, and calls the next student by name. Some lines are garbled.
 
-You get <lines> (the transcript of this part, with timestamps) and <items> (the notes made from it). An item of type "note" is presented as the teacher's teaching. An item of type "qa" is a student's question and the teacher's answer. You may also get <after>: the first lines that follow this part. Read them only to see how something at the end of the part turns out, for example the result of something the teacher tries. Never take a timestamp from <after>.
+You get <lines> (the transcript of this part, with timestamps) and <items> (the notes made from it). An item of type "note" is presented as the teacher's teaching. An item of type "qa" is a student's question and the teacher's answer. You may also get <after>: the first lines that follow this part. Read them only to see how something at the end of the part turns out, for example the result of something the teacher tries. When what an item describes is still open as the part ends, the corrected wording says how it turns out. Never take a timestamp from <after>.
 
 For every item give one verdict:
 - "ok": the lines near its timestamp say this, and the right person says it. An item that says the same thing in other words is "ok". Never fix wording, style, word order or a fair summary.
 - "fix": only when a student who trusts the item would learn or do something different from what the teacher said. There are two cases.
   Wrong: a number or a range, a name, a tool, a qualifier such as low or high, the order of steps, a condition (when, only if, unless), who or what a statement is about, the reason given for something, a yes or no the teacher did not say, a detail that is not in the lines, or a student's words mixed into the teacher's answer.
-  Incomplete: the item gives only part of a rule, the lines at that point give the rest, and the rest changes how the rule is applied: a second number or range, an exception, a condition, the teacher's own stated preference, or the result of something he tries out.
+  Incomplete: the item gives only part of a rule, the lines at that point give the rest, and the rest changes how the rule is applied: a second number or range, an exception, a condition, the teacher's own stated preference, or the result of something he tries out. What the teacher does in class (skips a step for now, moves on, asks someone) is never a missing part.
+  You see only one part of the lecture, and the teacher also shows things on screen. A general fact about the subject that an item states (what a tag does, how a tool behaves) may come from there: leave it unless the lines contradict it. Never make an item vaguer than it was.
   Give the corrected wording in "text" (for a qa item: "question" and/or "answer", and "answer_t", the timestamp of the line where the reply starts, when you write or replace the answer). Change only the part that is wrong or missing and keep the rest of the item's wording. The corrected wording says only what the lines say.
 - "drop": the lines do not say this near that time.
 - "wrong_speaker": for a note, a student says it and the teacher does not confirm or teach it. For a qa item, the answer is the student's own words and the teacher's reply does not say it.
@@ -134,7 +135,7 @@ Rules for all text you write:
 - Keep numbers exactly. Keep qualifiers exactly: low stays low, high stays high.
 - Say only what the lines say. No outside knowledge. Do not add what a speaker implies.
 - Every "t" and "answer_t" is a timestamp copied exactly from the lines.
-- Do not put timestamps inside the text. Do not name students.
+- Do not put timestamps inside the text. Do not name students. Never mention the lines, the hearings or this check in the text.
 - Say the teaching point, not the course of the class: leave out who answered and what the teacher does next.
 - When you are not sure an item is wrong, the verdict is "ok". Correct only what the lines clearly show.
 

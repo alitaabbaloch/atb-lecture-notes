@@ -101,7 +101,8 @@ window.fetch = async (input, init = {}) => {
 
 // ---- fake chrome ----
 // section and teacher are remembered per course, like the real popup keeps them
-const store = { sections: { 'Sample course': 'Link building' }, teachers: { 'Sample course': 'Sample Teacher' } };
+// `course` is the last course used: file mode starts from it, because a saved file has no tab title
+const store = { course: 'Sample course', sections: { 'Sample course': 'Link building' }, teachers: { 'Sample course': 'Sample Teacher' } };
 const level = () => Math.min(1, Math.max(0.02, 0.35 + 0.3 * Math.sin(Date.now() / 300) + 0.15 * (Math.random() - 0.5)));
 
 async function background(msg) {

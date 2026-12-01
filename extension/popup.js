@@ -492,6 +492,7 @@ function chooseFile(file) {
   }
   chosen = file;
   chosenId = 'file-' + crypto.randomUUID();
+  flashNote = null;   // a message about the file chosen before no longer applies
   showChosen();
   render();
 }

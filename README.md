@@ -71,6 +71,17 @@ Your files are in **Documents > ATB Lecture Notes > notes**, in a folder named a
 
 To get study notes, give the file that ends in `-for-ai.md` to any AI chat.
 
+### Already have a recording?
+
+A class you recorded yourself, for example a screen recording of an online class, can become a lesson too.
+
+1. Click the **ATB Lecture Notes** icon, then **or use a saved file** under the record button. A page opens with the same panel.
+2. Fill in the fields. Leave **speed** at `1x` for a normal recording.
+3. Click **Choose a file** and pick the audio or video file, or drop it on the panel.
+4. Click **Transcribe this file** and wait until the lesson shows `done`.
+
+From a video the tool keeps only the sound. Your own file is not moved or changed.
+
 ## Good to know
 
 - **It is a machine listening.** Names, numbers and English tool names can come out wrong. Check anything important against the video. The time stamps make that quick.
@@ -83,7 +94,7 @@ To get study notes, give the file that ends in `-for-ai.md` to any AI chat.
 
 ## Your privacy
 
-- The sound, the transcript and the for-AI file stay on your Mac.
+- The sound, the transcript and the for-AI file stay on your Mac. That holds for a saved file too: it goes only to the tool's own program on your Mac.
 - The extension does not read what is on the lesson page. It notes the tab's title and web address, and it saves the address at the top of the transcript. Delete that line before you share a transcript with someone.
 - The internet is used only to download the tool's own parts: the packages and the speech model during the install, and a version check of the second model if you switch on the optional second hearing.
 
@@ -92,7 +103,7 @@ To get study notes, give the file that ends in `-for-ai.md` to any AI chat.
 Both are described in [AI-SETUP-GUIDE.md](AI-SETUP-GUIDE.md).
 
 - **A second hearing.** A second speech model listens to every lesson again and fills holes. It needs 3 GB more.
-- **Automatic notes.** If you have your own API key from Anthropic or DeepSeek, the tool can write the notes itself. This sends the transcript text, never the sound, to that company.
+- **Automatic notes.** If you have your own API key from Anthropic or DeepSeek, the tool can write the notes itself. With an Anthropic key a second, stronger model then checks every note against the transcript, corrects it, and lists what it changed. This sends the transcript text, never the sound, to that company. It costs roughly half a US dollar for a two-hour class with the check, a few cents without.
 
 ## Remove it
 

@@ -42,6 +42,7 @@ ATB Lecture Notes records the sound of one browser tab and turns it into a writt
 - **A speech model** (1.6 GB, downloaded once) does the listening. It is made for Urdu or Hindi speech mixed with English, and it writes Roman Urdu: Urdu in English letters, with Hindi-style spelling such as "nahin" and "vah".
 - **Lessons stay on the Mac.** The tool sends no lesson sound and no lesson text to any online service. It uses the internet only to fetch its own parts: the packages and the speech model during the install, and a version check with the model's download site each time the optional second hearing runs.
 - **A for-AI file** is written for every lesson: the transcript plus instructions, ready to hand to any chat AI to get study notes.
+- **A saved recording works too.** An audio or video file the person already has, for example a screen recording of an online class, can be turned into a lesson the same way. It goes to the same program on the Mac and nowhere else.
 
 Two extras are optional and not needed to start: a second hearing by a second speech model, and an add-on that writes notes with the person's own API key. Both are described near the end.
 
@@ -174,6 +175,32 @@ The queue shows where a lesson is: `recording`, `queued`, `transcribing 40%`, `d
 
 **If course and lesson were swapped:** nothing is lost. Only the folder and file names are wrong. There is no rename feature yet. They should not rename or move the files by hand: the tool keeps its own list of lessons and would lose track of this one. If they want well named files, they copy them.
 
+### A class they recorded themselves (a saved file)
+
+For a recording they already have: a screen recording of an online class, a phone recording, a downloaded lecture they are allowed to keep.
+
+1. They click the ATB Lecture Notes icon, then **or use a saved file** under the record button. A browser tab opens with the same panel. Its title is "ATB Lecture Notes: saved file".
+2. The fields work as in the panel, with three differences:
+   - **course** starts with the last course they used. There is no tab title to take it from.
+   - **lesson** left empty takes the file's name.
+   - **speed** starts at `1x` and should stay there, unless the recording is of a video that was playing faster.
+3. They click **Choose a file** and pick the file, or drop it anywhere on the page. The panel shows its name and size.
+4. They click **Transcribe this file**. A bar shows `uploading 42%`, then `preparing the audio`. If the server is off, the page starts it first.
+5. The panel says `Added to the queue. You can close this tab.` The lesson is in the queue and goes through `queued`, `transcribing` and `done` like any other.
+
+It worked when the lesson reaches `done` and its transcript is in the course folder.
+
+Worth knowing:
+
+- Common audio and video files work: `.mov`, `.mp4`, `.m4v`, `.mkv`, `.webm`, `.m4a`, `.mp3`, `.wav`, `.aac`, `.ogg`, `.flac`.
+- Their own file is only read. It is not moved, changed or deleted.
+- From a video the tool keeps only the sound, as an `.m4a` file in the `recordings` folder. In a test, a 58 minute screen recording of 123 MB became a 44 MB sound file. An audio file is kept as it is.
+- For a moment the Mac needs free space for one extra copy of the file.
+- Sending the file takes seconds, because it never leaves the Mac. Transcribing takes as long as for a live recording of the same length.
+- The "recorded" date at the top of the transcript is the file's own date, not the day it was added. The address line reads `file:` and the file's name.
+- If the upload stops, they press the button again and it continues where it stopped.
+- If they close the tab before it finishes, no lesson is made. A row that says `receiving the file` stays in the queue for about five minutes and then goes away. They send the file again.
+
 ## What each lesson leaves behind
 
 Everything is in `~/Documents/ATB Lecture Notes/`:
@@ -184,7 +211,7 @@ Everything is in `~/Documents/ATB Lecture Notes/`:
 | `notes/<course>/01-<lesson>-for-ai.md` | The transcript plus instructions for a chat AI. |
 | `notes/<course>/01-<lesson>.json` | The same transcript with technical details. The tool uses it. |
 | `notes/<course>/glossary.txt` | The spelling list of this course. |
-| `recordings/<course>/<date>-<time>-<lesson>.webm` | The sound recording. |
+| `recordings/<course>/<date>-<time>-<lesson>.webm` | The sound recording. A lesson made from a saved file keeps that file's type, or `.m4a` when it was a video. |
 | `notes/<course>/01-<lesson>.second.json` | Only with the second hearing: what the second model heard. |
 | `notes/<course>/01-<lesson>-notes.md` | Only with the notes add-on: the notes. |
 
@@ -238,7 +265,33 @@ Then the server must restart: in the panel they click `[ server on ]`, then `[ s
 
 ## Optional: notes written automatically, with their own API key
 
-Only for someone who has an API key from Anthropic or DeepSeek. It costs a few cents per lesson, and it sends the transcript text (never the sound) to that company.
+Only for someone who has an API key from Anthropic or DeepSeek. It sends the transcript text (never the sound) to that company.
+
+What the keys do:
+
+| Keys in the key file | Who writes | Who checks | Cost for a two-hour class |
+|---|---|---|---|
+| Anthropic only, or both | Claude Haiku | Claude Sonnet reviews every note against the transcript | roughly half a US dollar |
+| DeepSeek only | DeepSeek | DeepSeek | a few cents |
+
+The cost with the review was measured once, on one class of 1 hour 58 minutes: the review cost about $0.50. Their own bill can differ.
+
+**The review** is on by default when there is an Anthropic key. For each part of the lesson, the stronger model reads the notes next to the transcript (both hearings when the second hearing is on). It corrects wrong details, removes what was not said, takes out a student's words that were written as the teacher's, and adds important points that were missed. The notes file then has:
+
+- a **Principles and tips** section after the summary: the lesson's rules in general terms, with on-screen examples only in brackets,
+- the line `Checked against the recording on <date> (both hearings).` (or `(one hearing)`),
+- `(corrected)` after a note that was changed and `(added)` before a note that was added,
+- a **Corrections** list at the end: one line per change, with its time stamp.
+
+Be honest about it: the review is a second machine, not a person. In one test against notes a person had corrected, it made 7 to 9 of that person's 11 corrections on its own, plus other fixes, and a few of its changes were only rewording. Facts that matter still deserve a look at the video.
+
+When credit runs out:
+
+- Claude has no credit or its key fails: with a DeepSeek key, DeepSeek writes and checks alone. The file says `Not reviewed against the recording: Claude was not available when these notes were made.` and has no Principles section. The server keeps Claude switched off until it is restarted.
+- It happens in the middle of a lesson: the parts done so far stay reviewed, and the file says how many parts were reviewed.
+- No key works: no notes. The transcript and the for-AI file are saved as always, and the panel shows `Notes were skipped for this lesson.`
+
+To turn the review off and keep the cheaper notes: in `config.json`, set `"notes": {"provider": "auto", "review": false}` and restart the server.
 
 1. Install the add-on's packages:
 
@@ -252,9 +305,9 @@ cd ~/atb-lecture-notes && uv sync --no-dev --group notes
 touch ~/Library/Application\ Support/ATB\ Lecture\ Notes/secrets.env && open -e ~/Library/Application\ Support/ATB\ Lecture\ Notes/secrets.env
 ```
 
-   One line per key, then save: `ANTHROPIC_API_KEY=...` or `DEEPSEEK_API_KEY=...` or both. With both, Claude writes the notes and DeepSeek checks them.
+   One line per key, then save: `ANTHROPIC_API_KEY=...` or `DEEPSEEK_API_KEY=...` or both. With both, Claude does the work and DeepSeek is the reserve.
 
-3. Make notes for one lesson (about 2 to 5 minutes):
+3. Make notes for one lesson (about 2 to 5 minutes; the review adds about 2 minutes for a two-hour class):
 
 ```bash
 ~/atb-lecture-notes/.venv/bin/python ~/atb-lecture-notes/addons/notes/make_notes.py "/Users/<their name>/Documents/ATB Lecture Notes/notes/<course>/01-<lesson>.md"
@@ -284,6 +337,12 @@ Messages in the extension's panel:
 | `Transcription failed. Press Retry to try again.` | They press Retry. If it fails again, read `server.log`. |
 | `The server is busy with a recording or a transcription. Stop it when that has finished.` | The server refuses to stop while it works. They wait and try again. |
 | `The extension did not answer. Reload it from the extensions page.` | On `chrome://extensions` they click the round arrow on the ATB Lecture Notes card. |
+| `Choose an audio or video file.` (saved-file page) | The file they picked is not a sound or video file. They pick the recording itself. |
+| `This file has no sound track.` (saved-file page) | The video was recorded without sound. Nothing can be transcribed. They record again with the sound switched on. |
+| `This file is empty.` (saved-file page) | The file holds nothing. They pick another one. |
+| `The upload stopped. Press the button to try again.` (saved-file page) | The server did not take the file. They press **Transcribe this file** again: it continues where it stopped. If it keeps happening, check that the server is on and read `server.log`. |
+| `The server is off. Press the server button, then try again.` (saved-file page) | The page tried to start the server and could not. They click the server button at the top right, wait for `[ server on ]`, and press the button again. |
+| `Notes were skipped for this lesson.` | Only with automatic notes: no notes AI could be used (no key, a rejected key, or no credit). The transcript is complete. After fixing the key or the credit they restart the server; notes for that lesson can be made by hand with step 3 of the notes section. |
 
 Other messages say what to do in their own words.
 
@@ -297,7 +356,7 @@ If the transcript is poor: check that the speed in the panel matched the video, 
 
 ## Settings, updating, removing
 
-- **Settings** are in `~/Library/Application Support/ATB Lecture Notes/config.json`. The ones worth knowing: `data_dir` (where lessons are saved; `null` means `~/Documents/ATB Lecture Notes`), `second_hearing`, `auto_notes`. Restart the server after a change. Leave `port` alone: the extension only talks to port 8765.
+- **Settings** are in `~/Library/Application Support/ATB Lecture Notes/config.json`. The ones worth knowing: `data_dir` (where lessons are saved; `null` means `~/Documents/ATB Lecture Notes`), `second_hearing`, `auto_notes`, and `review` inside `notes` (the Sonnet review of automatic notes; on unless set to `false`). Restart the server after a change. Leave `port` alone: the extension only talks to port 8765.
 - **Updating:** replace the folder `~/atb-lecture-notes` with the new one, run the installer again, and click the round arrow on the extension's card in `chrome://extensions`. Settings, the speech model and all lessons are kept: they live outside that folder.
 - **Removing:** `zsh ~/atb-lecture-notes/install/uninstall-mac.command`, then Remove on the extension's card, then delete the program folder. The uninstaller asks whether to delete the app folder. A yes removes the settings, the tool's list of lessons, the key file and the 1.6 GB speech model. It never deletes the lessons in Documents. The optional 3 GB model stays in `~/.cache/huggingface/hub` until they delete it themselves.
 
