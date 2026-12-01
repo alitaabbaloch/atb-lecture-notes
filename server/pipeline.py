@@ -24,6 +24,7 @@ log = logging.getLogger("atb")
 
 PROGRESS_CAP = 0.97
 STALLED_SECONDS = 60
+FILE_PREFIX = "file-"  # client ids of saved files sent from the extension's file page
 
 
 def clean(text, limit: int, default: str) -> str:
@@ -177,29 +178,52 @@ class Pipeline:
             flags = {"recovered": 1} if recovered else {}
             if reason:
                 flags["finish_reason"] = clean(reason, 40, "")
-            if size == 0:
+
+            def discard(default_reason: str | None = None) -> None:
+                """Nothing to transcribe: close the session, mark the lesson empty, drop the bytes."""
+                if default_reason and "finish_reason" not in flags:
+                    flags["finish_reason"] = default_reason
                 with self.store.tx() as c:
                     self.store.update_session(sid, c, state="finished", received_bytes=0, **flags)
                     self.store.update_lesson(lesson_id, c, status="empty")
                 part.unlink(missing_ok=True)
+
+            if size == 0:
+                discard()
                 return {"job_id": None, "lesson_id": lesson_id, "empty": True}
-            if total_bytes is not None and total_bytes != size:
+            if (session["client_id"] or "").startswith(FILE_PREFIX):  # a saved file is complete only when the client says so
+                if total_bytes is None:
+                    discard("incomplete file")
+                    return {"job_id": None, "lesson_id": lesson_id, "empty": True}
+                if total_bytes != size:
+                    return {"job_id": None, "lesson_id": lesson_id, "empty": False, "incomplete": True,
+                            "received_bytes": size}
+            elif total_bytes is not None and total_bytes != size:
                 log.warning("session %s: client says %s bytes, server has %s", sid, total_bytes, size)
+            ext = Path(part.name[:-len(".part")]).suffix or ".webm"
+            video = ext in audio.VIDEO_EXTS
+            if video and audio.has_audio(part) is False:
+                discard("no audio")
+                return {"job_id": None, "lesson_id": lesson_id, "empty": True, "no_audio": True}
 
             lesson = self.store.get_lesson(lesson_id)
             course = self.store.get_course(lesson["course_id"])
-            ext = Path(part.name[:-len(".part")]).suffix or ".webm"
             stamp = datetime.fromtimestamp(lesson["created_at"]).strftime("%Y%m%d-%H%M%S")  # stable across retries
             dst = self.abs(f"recordings/{course['slug']}/{stamp}-{lesson['slug']}{ext}")
             dst.parent.mkdir(parents=True, exist_ok=True)
             remuxed = ext == ".webm" and audio.remux_webm(part, dst)
-            if not remuxed:
+            extracted = False
+            if video:  # keep only the sound; if that fails keep the uploaded file as it is
+                m4a = dst.with_suffix(".m4a")
+                extracted = audio.extract_audio(part, m4a)
+                dst = m4a if extracted else dst
+            if not (remuxed or extracted):
                 os.replace(part, dst)  # keep the raw bytes rather than lose the lesson
             with self.store.tx() as c:
                 self.store.update_session(sid, c, state="finished", received_bytes=size, **flags)
                 self.store.update_lesson(lesson_id, c, status="queued", audio_path=str(dst.relative_to(self.cfg.data_dir)))
                 job_id = self.store.create_job(lesson_id, "transcribe", c=c)
-            if remuxed:
+            if remuxed or extracted:
                 part.unlink(missing_ok=True)
             self.wake_transcribe.set()
             return {"job_id": job_id, "lesson_id": lesson_id, "empty": False}
@@ -281,6 +305,7 @@ class Pipeline:
             except OSError:
                 size = 0
         meta = json.loads(tjob["meta"] or "{}") if tjob else {}
+        is_file = bool(session and (session["client_id"] or "").startswith(FILE_PREFIX))
         return {
             "id": tjob["id"] if tjob else (session["sid"] if session else str(lesson["id"])),
             "lesson_id": lesson["id"], "course": course["name"] if course else "", "lesson": lesson["title"],
@@ -298,8 +323,11 @@ class Pipeline:
             "recovered": bool(session and (session["recovered"] or session["finish_reason"] == "recovered")),
             "sid": session["sid"] if session else None,
             "quality": json.loads(lesson["quality"]) if lesson["quality"] else None,
-            "stalled": bool(status == "recording" and session is not None
+            # a saved file being received is never "stalled": half a file cannot be finished by hand,
+            # and the server may be busy for a while taking the sound out of a video
+            "stalled": bool(status == "recording" and session is not None and not is_file
                             and now - (session["last_chunk_at"] or session["created_at"]) > STALLED_SECONDS),
+            "file": is_file,
         }
 
     def find_view(self, ident: str):

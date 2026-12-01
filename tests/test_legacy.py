@@ -10,7 +10,7 @@ def test_legacy_transcribe_gives_a_done_job(auto_notes, client, webm20):
     job = wait_job(client, job_id)
     expected = {"id", "lesson_id", "course", "lesson", "url", "created", "status", "stage", "progress",
                 "progress_estimated", "size_mb", "started", "finished", "seconds", "output", "notes", "preview",
-                "error", "notes_error", "second", "recovered", "sid", "stalled", "quality", "section", "teacher"}
+                "error", "notes_error", "second", "recovered", "sid", "stalled", "quality", "section", "teacher", "file"}
     assert set(job) == expected
     assert job["course"] == "Old Course" and job["lesson"] == "Old Lesson" and job["url"] == "http://example.invalid/old"
     assert job["size_mb"] > 0 and job["seconds"] is not None and job["error"] is None and job["notes_error"] is None

@@ -8,6 +8,10 @@ from pathlib import Path
 import numpy as np
 
 
+# Containers that usually carry a picture; only their sound is kept.
+VIDEO_EXTS = (".mov", ".mp4", ".m4v", ".mkv", ".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".3gp", ".ts", ".mts")
+
+
 def ffmpeg_exe() -> str:
     try:
         import imageio_ffmpeg
@@ -29,6 +33,50 @@ def remux_webm(src: Path, dst: Path) -> bool:
         os.replace(tmp, dst)
         return True
     except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def has_audio(path: Path) -> bool | None:
+    """True if the file has a sound track, False if it has streams but none is sound, None if it cannot be read."""
+    try:
+        r = subprocess.run([ffmpeg_exe(), "-nostdin", "-hide_banner", "-i", str(path)], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    streams = [line for line in r.stderr.decode("utf-8", "replace").splitlines() if "Stream #" in line]
+    if not streams:
+        return None
+    return any(": Audio:" in line for line in streams)
+
+
+def extract_audio(src: Path, dst: Path) -> bool:
+    """Write the first sound track of src to dst (.m4a): copy it, or re-encode when it cannot be copied."""
+    tmp = dst.with_name(dst.name + ".tmp")
+    attempts = (
+        (["-c:a", "copy"], 900),
+        (["-c:a", "aac", "-b:a", "128k"], 3600),
+    )
+    try:
+        for codec, limit in attempts:
+            tmp.unlink(missing_ok=True)
+            try:
+                r = subprocess.run(
+                    [ffmpeg_exe(), "-nostdin", "-y", "-v", "error", "-i", str(src), "-map", "0:a:0", "-vn", "-sn", "-dn",
+                     *codec, "-f", "ipod", str(tmp)],
+                    capture_output=True, timeout=limit,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+            if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                continue
+            seconds = duration_seconds(tmp)
+            if seconds is None or seconds <= 0:
+                continue
+            os.replace(tmp, dst)
+            return True
+        return False
+    except OSError:
         return False
     finally:
         tmp.unlink(missing_ok=True)

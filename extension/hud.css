@@ -61,6 +61,17 @@ button:disabled { cursor: default; opacity: 0.5; }
 .btn:focus-visible { outline: 1px solid var(--cyan); outline-offset: 2px; }
 .btn.filled { background: var(--orange); color: var(--bg); font-weight: 700; }
 
+.link { display: block; width: 100%; margin-top: 6px; padding: 4px 0; color: var(--dim); text-align: center; }
+.link:hover { color: var(--cyan); }
+.link:focus-visible { outline: 1px solid var(--cyan); outline-offset: 2px; }
+
+/* file mode: the same panel, opened in a tab */
+body.filemode { margin: 48px auto 0; }
+#filebox .btn + .file-name, #filebox .file-name + .btn, #filebox .btn + .job-meta { margin-top: 8px; }
+.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.file-name.chosen { color: var(--bright); }
+.frame.drop { border-color: var(--cyan); }
+
 .live-top { display: flex; justify-content: space-between; align-items: center; }
 .timer { font-size: 28px; line-height: 1.2; color: var(--bright); letter-spacing: 0.03em; font-variant-numeric: tabular-nums; }
 .live-side { text-align: right; color: var(--dim); }

@@ -41,6 +41,7 @@
 
     <section id="idle" class="action">
       <button id="record" class="btn" type="button">Record this tab</button>
+      <button id="use-file" class="link" type="button">or use a saved file</button>
     </section>
 
     <section id="live" class="action" hidden>
@@ -50,6 +51,14 @@
       </div>
       <canvas id="wave" class="wave" width="296" height="28"></canvas>
       <button id="stop" class="btn filled" type="button">Stop and transcribe</button>
+    </section>
+
+    <section id="filebox" class="action" hidden>
+      <input id="file" type="file" accept="audio/*,video/*,.mov,.mp4,.m4v,.m4a,.mp3,.wav,.webm,.mkv,.aac,.ogg,.flac" hidden>
+      <button id="choose" class="btn" type="button">Choose a file</button>
+      <p id="file-name" class="file-name">or drop a file on this panel</p>
+      <button id="send-file" class="btn filled" type="button" disabled>Transcribe this file</button>
+      <div id="upload" class="job-meta" hidden></div>
     </section>
 
     <div id="notes" class="notes"></div>

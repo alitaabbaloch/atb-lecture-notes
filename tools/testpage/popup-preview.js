@@ -1,9 +1,13 @@
 // Runs the real popup.js in a normal tab against a fake chrome object and a fake server.
 // The state comes from the query string: ?state=off|idle|recording|buffering|error
 // plus a few extras: starting, nohost, older, silent, ended.
+// Add &file=1 for file mode (the popup page opened in a tab). With it, &filecase=noaudio makes the server say the
+// file has no sound track, and &filecase=fail makes every piece fail.
 import { DEFAULT_SERVER as SERVER } from '/dev/ext/recorder-core.js';
 
-const mode = new URLSearchParams(location.search).get('state') || 'idle';
+const query = new URLSearchParams(location.search);
+const mode = query.get('state') || 'idle';
+const fileCase = query.get('filecase') || '';
 const STATES = ['off', 'idle', 'recording', 'buffering', 'error', 'starting', 'nohost', 'older', 'silent', 'ended', 'stalled'];
 document.getElementById('states').replaceChildren(...STATES.map((s) => {
   const a = document.createElement('a');
@@ -11,6 +15,12 @@ document.getElementById('states').replaceChildren(...STATES.map((s) => {
   a.textContent = s;
   return a;
 }));
+for (const [label, href] of [['file', '?state=idle&file=1'], ['file, server off', '?state=off&file=1']]) {
+  const a = document.createElement('a');
+  a.href = href;
+  a.textContent = label;
+  document.getElementById('states').append(a);
+}
 
 const fake = {
   serverOn: ['idle', 'recording', 'error', 'silent', 'ended', 'stalled'].includes(mode),
@@ -58,6 +68,23 @@ window.fetch = async (input, init = {}) => {
     { id: 1, name: 'Sample course', slug: 'sample-course', lessons: 4, sections: ['Link building', 'Keyword research'], teachers: ['Sample Teacher'] },
     { id: 2, name: 'Another course', slug: 'another-course', lessons: 0, sections: [], teachers: ['Other Teacher'] },
   ]);
+  if (path === '/sessions' && init.method === 'POST') {   // a saved file is being sent
+    window.__lastSession = JSON.parse(init.body);
+    return json({ sid: 'f1', received_bytes: 0, state: 'recording' });
+  }
+  const piece = path.match(/^\/sessions\/f1\/chunks\/(\d+)$/);
+  if (piece && init.method === 'PUT') {
+    await new Promise((r) => setTimeout(r, 150));
+    if (fileCase === 'fail') return json({ error: 'boom' }, 500);
+    return json({ received_bytes: Number(init.headers['X-Offset']) + init.body.size });
+  }
+  if (path === '/sessions/f1/finish' && init.method === 'POST') {
+    if (fileCase === 'noaudio') return json({ job_id: null, lesson_id: 9, empty: true, no_audio: true });
+    const s = window.__lastSession || {};
+    jobs = [{ id: 'jf', lesson: s.lesson, section: s.section || '', teacher: s.teacher || '', status: 'queued',
+      progress: null }, ...jobs];
+    return json({ job_id: 'jf', lesson_id: 9, empty: false });
+  }
   if (path.startsWith('/jobs?')) return json(jobs);
   const retry = path.match(/^\/jobs\/([^/]+)\/retry$/);
   const fin = path.match(/^\/sessions\/([^/]+)\/finish$/);
@@ -126,7 +153,10 @@ async function background(msg) {
 }
 
 window.chrome = {
-  runtime: { sendMessage: async (msg) => (msg && msg.target === 'background' ? background(msg) : undefined) },
+  runtime: {
+    sendMessage: async (msg) => (msg && msg.target === 'background' ? background(msg) : undefined),
+    getURL: (p) => '/dev/ext/' + p,
+  },
   storage: {
     local: {
       get: async (keys) => Object.fromEntries([].concat(keys).filter((k) => k in store).map((k) => [k, store[k]])),
@@ -135,6 +165,7 @@ window.chrome = {
   },
   tabs: {
     query: async () => [{ id: 1, title: 'Sample course - Example Academy', url: 'https://example.com/lesson/3' }],
+    create: async ({ url }) => { window.__opened = url; },
   },
 };
 

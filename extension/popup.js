@@ -1,7 +1,11 @@
 // Popup: shows the recorder, the server control and the queue. It never runs code in a page.
 import { DEFAULT_SERVER as SERVER } from './recorder-core.js';
+import { uploadFile, lessonNameFromFile, UploadError } from './file-upload.js';
 
 const $ = (id) => document.getElementById(id);
+
+// popup.html?file=1 (opened in a tab) is file mode: pick a saved audio or video file instead of recording.
+const FILE_MODE = new URLSearchParams(location.search).get('file') === '1';
 
 const TEXT = {
   hostMissing: 'Start helper not installed. Run install-mac.command once.',
@@ -18,6 +22,12 @@ const TEXT = {
   finishFailed: 'The lesson could not be finished. Check that the server is on.',
   retryFailed: 'The lesson could not be retried. Check that the server is on.',
   noExtension: 'The extension did not answer. Reload it from the extensions page.',
+  notAMediaFile: 'Choose an audio or video file.',
+  serverOffForFile: 'The server is off. Press the server button, then try again.',
+  fileNoAudio: 'This file has no sound track.',
+  fileEmpty: 'This file is empty.',
+  uploadStopped: 'The upload stopped. Press the button to try again.',
+  fileQueued: 'Added to the queue. You can close this tab.',
 };
 
 const SERVER_LABEL = {
@@ -49,6 +59,12 @@ let busy = false;
 let ticks = 0;
 let stopArmedUntil = 0;      // first click on server on arms the stop for 4 s
 let endedSeen = false;      // the last capture ended by itself
+let chosen = null;           // file mode: the picked File
+let chosenId = null;         // file mode: client id of this pick; a retry with the same id continues the upload
+let uploading = false;
+let uploadFraction = 0;
+let uploadLabel = '';
+let lessonHint = '';         // the lesson box's own placeholder, put back after a file is sent
 
 // ---------- helpers ----------
 
@@ -234,7 +250,7 @@ function jobRow(job) {
   let label = 'working';
   const hasProgress = typeof job.progress === 'number';
   switch (job.status) {
-    case 'recording': label = 'recording'; break;
+    case 'recording': label = job.file ? 'receiving the file' : 'recording'; break;
     case 'queued': fraction = 0; label = 'queued'; break;
     case 'transcribing':
       fraction = hasProgress ? job.progress : 0;
@@ -322,13 +338,7 @@ function noteList() {
   return notes;
 }
 
-function render() {
-  const srv = $('server');
-  const armed = server === 'on' && Date.now() < stopArmedUntil;
-  const shown = armed ? 'confirm' : server;
-  srv.textContent = SERVER_LABEL[shown];
-  srv.className = `srv ${armed ? 'starting' : server}`;
-
+function renderRecorder() {
   const recording = !!rec.recording;
   if (recording !== wasRecording) {
     wasRecording = recording;
@@ -348,6 +358,26 @@ function render() {
     $('live-speed').textContent = `speed ${rec.speed || 1}x`;
     drawWave();
   }
+}
+
+function renderFile() {
+  for (const id of ['course', 'section', 'lesson', 'teacher', 'speed', 'choose']) $(id).disabled = uploading;
+  $('send-file').disabled = uploading || !chosen;
+  $('upload').hidden = !uploading;
+  if (uploading) {
+    $('upload').replaceChildren(segBar(uploadFraction), el('span', 'job-state', uploadLabel));
+  }
+}
+
+function render() {
+  const srv = $('server');
+  const armed = server === 'on' && Date.now() < stopArmedUntil;
+  const shown = armed ? 'confirm' : server;
+  srv.textContent = SERVER_LABEL[shown];
+  srv.className = `srv ${armed ? 'starting' : server}`;
+
+  if (FILE_MODE) renderFile();
+  else renderRecorder();
 
   const notes = $('notes');
   notes.replaceChildren(...noteList().map(([text, kind]) => el('p', `note ${kind}`, text)));
@@ -425,22 +455,158 @@ function remembered(map, name) {
 function onCourseChange() {
   const name = $('course').value.trim();
   const saved = remembered(speeds, name);
-  if (saved) $('speed').value = saved;
+  if (saved && !FILE_MODE) $('speed').value = saved;   // a saved file's speed says nothing about how the course is watched
   $('section').value = remembered(sections, name) || '';
   $('teacher').value = remembered(teachers, name) || '';
   refreshSuggestions();
 }
 
+// ---------- file mode ----------
+
+function formatSize(bytes) {
+  const mb = bytes / 1048576;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+}
+
+function isMediaFile(file) {
+  if (/^(audio|video)\//.test(file.type)) return true;
+  const dot = file.name.lastIndexOf('.');
+  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
+  const allowed = $('file').accept.split(',').map((x) => x.trim()).filter((x) => x.startsWith('.'));
+  return allowed.includes(ext);
+}
+
+function showChosen() {
+  const name = $('file-name');
+  name.textContent = chosen ? `${chosen.name} (${formatSize(chosen.size)})` : 'or drop a file on this panel';
+  name.className = chosen ? 'file-name chosen' : 'file-name';
+  $('lesson').placeholder = chosen ? lessonNameFromFile(chosen.name) : lessonHint;
+}
+
+function chooseFile(file) {
+  if (uploading || !file) return;
+  if (!isMediaFile(file)) {
+    flash(TEXT.notAMediaFile);
+    render();
+    return;
+  }
+  chosen = file;
+  chosenId = 'file-' + crypto.randomUUID();
+  showChosen();
+  render();
+}
+
+function clearChosen() {
+  chosen = null;
+  chosenId = null;
+  showChosen();
+}
+
+async function onSendFile() {
+  if (uploading || !chosen) return;
+  const file = chosen;
+  const clientId = chosenId;
+  uploading = true;
+  uploadFraction = 0;
+  uploadLabel = 'uploading 0%';
+  render();
+  try {
+    if (server !== 'on') await startServer();
+    if (server !== 'on') {
+      flash(TEXT.serverOffForFile);
+      return;
+    }
+    const course = $('course').value.trim() || 'Course';
+    const section = $('section').value.trim();
+    const teacher = $('teacher').value.trim();
+    const meta = {
+      course,
+      section,
+      lesson: $('lesson').value.trim() || lessonNameFromFile(file.name) || 'Lesson',
+      teacher,
+      speed: Number($('speed').value) || 1,
+    };
+    sections[course] = section;
+    teachers[course] = teacher;
+    chrome.storage.local.set({ course, sections, teachers });   // not the speed, see onCourseChange
+    await uploadFile({
+      server: SERVER,
+      file,
+      meta,
+      clientId,
+      onProgress: (fraction, stage) => {
+        uploadFraction = fraction;
+        uploadLabel = stage === 'preparing' ? 'preparing the audio' : `uploading ${Math.floor(fraction * 100)}%`;
+        render();
+      },
+    });
+    flash(TEXT.fileQueued, 'info');
+    clearChosen();
+    $('lesson').value = '';
+    $('lesson').placeholder = lessonHint;
+  } catch (e) {
+    const code = e instanceof UploadError ? e.code : 'server';
+    if (code === 'no-audio' || code === 'empty') {
+      flash(code === 'no-audio' ? TEXT.fileNoAudio : TEXT.fileEmpty);
+      clearChosen();   // this file cannot work; a retry would only repeat the answer
+    } else {
+      // keep the file and its client id so the next press continues; an upload the server gave up on starts again
+      if (code === 'expired') chosenId = 'file-' + crypto.randomUUID();
+      flash(TEXT.uploadStopped);
+    }
+  } finally {
+    uploading = false;
+    await refreshJobs();
+    render();
+  }
+}
+
+function setUpFileMode() {
+  document.body.classList.add('filemode');
+  document.title = 'ATB Lecture Notes: saved file';
+  $('idle').hidden = true;
+  $('filebox').hidden = false;
+  lessonHint = $('lesson').placeholder;
+  $('choose').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', () => {
+    const file = $('file').files[0];
+    $('file').value = '';   // so choosing the same file again still fires
+    chooseFile(file);
+  });
+  $('send-file').addEventListener('click', onSendFile);
+  const frame = document.querySelector('.frame');
+  // The whole page takes the drop: a file dropped beside the panel would otherwise replace this page.
+  document.addEventListener('dragover', (e) => { e.preventDefault(); frame.classList.add('drop'); });
+  document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) frame.classList.remove('drop'); });
+  document.addEventListener('drop', (e) => {
+    e.preventDefault();
+    frame.classList.remove('drop');
+    chooseFile(e.dataTransfer && e.dataTransfer.files[0]);
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (!uploading) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+}
+
 // ---------- loop ----------
 
 async function tick() {
-  ticks += 1;
-  await refreshRec();
-  if (rec.ended) {
-    endedSeen = true;
-    send({ target: 'background', type: 'ack' });
+  if (FILE_MODE && document.hidden && !uploading) {   // a file tab can stay open for hours: stay quiet
+    ticks = 0;   // so the first tick after it is shown again checks the server
+    setTimeout(tick, 1000);
+    return;
   }
-  if (ticks % 12 === 1) {
+  ticks += 1;
+  if (!FILE_MODE) {
+    await refreshRec();
+    if (rec.ended) {
+      endedSeen = true;
+      send({ target: 'background', type: 'ack' });
+    }
+  }
+  if (ticks % (FILE_MODE ? 3 : 12) === 1) {
     await refreshServer();
     if (server === 'on') {
       await refreshJobs();
@@ -448,7 +614,7 @@ async function tick() {
     }
   }
   render();
-  setTimeout(tick, 250);
+  setTimeout(tick, FILE_MODE ? 1000 : 250);
 }
 
 async function init() {
@@ -458,16 +624,24 @@ async function init() {
   $('course').addEventListener('change', onCourseChange);
   $('course').addEventListener('input', refreshSuggestions);
 
-  try {
-    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  } catch { tab = null; }
+  $('use-file').addEventListener('click', async () => {
+    await chrome.tabs.create({ url: chrome.runtime.getURL('popup.html?file=1') });
+    window.close();
+  });
+  if (FILE_MODE) setUpFileMode();
+  else {
+    try {
+      [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    } catch { tab = null; }
+  }
   const stored = await chrome.storage.local.get(['course', 'speeds', 'sections', 'teachers']);
   speeds = stored.speeds || {};
   sections = stored.sections || {};
   teachers = stored.teachers || {};
-  $('course').value = titleFromTab(tab && tab.title) || stored.course || '';
+  $('course').value = FILE_MODE ? stored.course || '' : titleFromTab(tab && tab.title) || stored.course || '';
   $('lesson').value = '';
   onCourseChange();
+  if (FILE_MODE) $('speed').value = '1';
 
   tick();
 }

@@ -34,6 +34,14 @@ td,th{padding:4px 14px 4px 0;text-align:left}h1{font-size:16px}</style>
 for(const j of js){const tr=t.insertRow();for(const v of [j.course,j.lesson,j.status,j.output||'']){tr.insertCell().textContent=v}}})</script>"""
 
 
+def ext_from_name(name) -> str:
+    """The lower-case extension of a file name (2 to 6 characters after the dot, letters and digits), else .webm."""
+    if not isinstance(name, str):
+        return ".webm"
+    suffix = Path(name).suffix.lower()
+    return suffix if 2 <= len(suffix) <= 6 and suffix[1:].isalnum() else ".webm"
+
+
 async def body_json(request: Request) -> dict:
     try:
         data = await request.json()
@@ -145,7 +153,8 @@ def create_app() -> FastAPI:
             return JSONResponse({"error": "client_session_id is required"}, status_code=400)
         info = await run_in_threadpool(
             pipe.open_session, client_id, b.get("course"), b.get("lesson"), b.get("url", ""), b.get("speed", 1),
-            b.get("language"), b.get("started_at"), section=b.get("section"), teacher=b.get("teacher"))
+            b.get("language"), b.get("started_at"), ext_from_name(b.get("filename")),
+            section=b.get("section"), teacher=b.get("teacher"))
         return {"sid": info["sid"], "received_bytes": info["received_bytes"], "state": info["state"]}
 
     @app.get("/sessions/{sid}")
@@ -190,6 +199,8 @@ def create_app() -> FastAPI:
                                       reason if isinstance(reason, str) else None)
         if out is None:
             return JSONResponse({"error": "unknown session"}, status_code=404)
+        if out.get("incomplete"):
+            return JSONResponse(out, status_code=409)
         return out
 
     @app.get("/jobs")
@@ -209,8 +220,7 @@ def create_app() -> FastAPI:
     async def transcribe(audio: UploadFile = File(...), course: str = Form("Course"), lesson: str = Form("Lesson"),
                          url: str = Form(""), speed: float = Form(1.0)):
         """Old endpoint: the whole file in one request. Becomes a finished session."""
-        suffix = Path(audio.filename or "").suffix.lower()
-        ext = suffix if 2 <= len(suffix) <= 6 and suffix[1:].isalnum() else ".webm"
+        ext = ext_from_name(audio.filename or "")
         info = await run_in_threadpool(pipe.open_session, "upload-" + uuid.uuid4().hex, course, lesson, url, speed,
                                        None, None, ext)
         part = pipe.abs(pipe.store.get_session(info["sid"])["part_path"])
