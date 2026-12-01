@@ -112,11 +112,14 @@ REVIEW_SYSTEM = """You check study notes against the lecture transcript they wer
 
 About the transcript: it is machine-made from an Urdu lecture, written in Roman letters with Hindi-style spelling or in Urdu script. English technical terms are mixed in and may be misspelled. It has no speaker labels. Students greet, say "sir", ask, describe what they did, repeat what they understood, propose, and thank. The teacher answers, explains, corrects, and calls the next student by name. Some lines are garbled.
 
-You get <lines> (the transcript of this part, with timestamps) and <items> (the notes made from it). An item of type "note" is presented as the teacher's teaching. An item of type "qa" is a student's question and the teacher's answer.
+You get <lines> (the transcript of this part, with timestamps) and <items> (the notes made from it). An item of type "note" is presented as the teacher's teaching. An item of type "qa" is a student's question and the teacher's answer. You may also get <after>: the first lines that follow this part. Read them only to see how something at the end of the part turns out, for example the result of something the teacher tries. Never take a timestamp from <after>.
 
 For every item give one verdict:
-- "ok": the lines near its timestamp say this, and the right person says it.
-- "fix": the core is right but something is wrong, added or changed: a number or a range, a name, a tool, a qualifier such as low or high, the order of steps, a condition (when, only if, unless), a yes or no the teacher did not say, a detail that is not in the lines, or a student's words mixed into the teacher's answer. Give the corrected wording in "text" (for a qa item: "question" and/or "answer", and "answer_t" when you write or replace the answer). The corrected wording says only what the lines say.
+- "ok": the lines near its timestamp say this, and the right person says it. An item that says the same thing in other words is "ok". Never fix wording, style, word order or a fair summary.
+- "fix": only when a student who trusts the item would learn or do something different from what the teacher said. There are two cases.
+  Wrong: a number or a range, a name, a tool, a qualifier such as low or high, the order of steps, a condition (when, only if, unless), who or what a statement is about, the reason given for something, a yes or no the teacher did not say, a detail that is not in the lines, or a student's words mixed into the teacher's answer.
+  Incomplete: the item gives only part of a rule, the lines at that point give the rest, and the rest changes how the rule is applied: a second number or range, an exception, a condition, the teacher's own stated preference, or the result of something he tries out.
+  Give the corrected wording in "text" (for a qa item: "question" and/or "answer", and "answer_t", the timestamp of the line where the reply starts, when you write or replace the answer). Change only the part that is wrong or missing and keep the rest of the item's wording. The corrected wording says only what the lines say.
 - "drop": the lines do not say this near that time.
 - "wrong_speaker": for a note, a student says it and the teacher does not confirm or teach it. For a qa item, the answer is the student's own words and the teacher's reply does not say it.
 For "fix", "drop" and "wrong_speaker" add "why": one short sentence that names what the lines really say, with the timestamp.
@@ -131,6 +134,8 @@ Rules for all text you write:
 - Keep numbers exactly. Keep qualifiers exactly: low stays low, high stays high.
 - Say only what the lines say. No outside knowledge. Do not add what a speaker implies.
 - Every "t" and "answer_t" is a timestamp copied exactly from the lines.
+- Do not put timestamps inside the text. Do not name students.
+- Say the teaching point, not the course of the class: leave out who answered and what the teacher does next.
 - When you are not sure an item is wrong, the verdict is "ok". Correct only what the lines clearly show.
 
 Reply with JSON only, no other text, in exactly this shape:
@@ -146,9 +151,10 @@ PRINCIPLES_SYSTEM = """You get the checked notes of one lecture. Write the secti
 Purpose: the student will apply the teacher's method to his own projects. What the teacher shows on screen (an example niche, keyword, site, product or number) is only an illustration. State each rule in general terms. Keep an example only as a few words in brackets when it makes the rule clearer.
 
 How:
-- Group the rules under 3 to 8 short topic titles, in the order the lecture teaches them. A short lecture may have fewer.
-- Each rule is one or two sentences: the method, the rule of thumb, the specific tip or trick, the threshold or number the teacher gives as a rule. Keep the teacher's numbers exactly.
-- Leave out greetings, class admin, encouragement and anything that is only an example with no rule behind it.
+- Group the rules under 3 to 6 short topic titles, in the order the lecture teaches them. A short lecture may have fewer.
+- A lecture of one to two hours gives about 20 to 30 rules in all, a shorter one fewer. Fewer, fuller rules are better than many thin ones: put everything that belongs to one decision into one rule (the rule, its numbers, its exception).
+- Each rule is one to three sentences: the method, the rule of thumb, the specific tip or trick, the threshold or number the teacher gives as a rule. Keep the teacher's numbers exactly.
+- Leave out greetings, class admin, homework, what the next class will cover, encouragement, a statement that something is important without saying what to do, and anything that is only an example with no rule behind it.
 - Use only what the notes say. No outside knowledge, nothing new. If the notes mark something as the teacher's own observation or as uncertain, keep that hedge.
 - Do not repeat a rule. Do not copy the notes line by line: merge notes that make one rule.
 
@@ -159,6 +165,7 @@ REVIEW_MAX_TOKENS = 12000
 PRINCIPLES_MAX_TOKENS = 6000
 MISSING_MAX = 3       # notes a review may add per part
 MISSING_QA_MAX = 2    # exchanges a review may add per part
+AFTER_SECONDS = 90.0  # how much of the next part a review sees, to learn how the end of its own part turns out
 PRINCIPLES_HEADING = "Principles and tips (general rules; on-screen examples are illustrations only)"
 
 ABOUT_RE = re.compile(r"^About the transcript:.*$", re.M)
@@ -606,14 +613,19 @@ def verify(title: str, lines: list[Line], notes: list, qa: list, hearing: str = 
     return True
 
 
-def review(title: str, lines: list[Line], notes: list, qa: list, terms: list[str], hearing: str = "") -> dict | None:
-    """Ask the review model to check, correct and complete the notes of one part. None when the call failed."""
+def review(title: str, lines: list[Line], notes: list, qa: list, terms: list[str], hearing: str = "",
+           after=()) -> dict | None:
+    """Ask the review model to check, correct and complete the notes of one part. None when the call failed.
+
+    `after` holds the first lines of the next part: without them, something that starts at the end of this part
+    (a test the teacher runs, an answer he begins) would be judged without its outcome."""
     items = [{"id": i, "type": "note", "kind": n["kind"], "t": n["t"], "text": n["text"]} for i, n in enumerate(notes)]
     items += [{"id": len(notes) + i, "type": "qa", "t": q["t"], "question": q["question"], "answer_t": q["answer_t"],
                "answer": q["answer"]} for i, q in enumerate(qa)]
+    following = f"\n\n<after>\n{render_lines(list(after))}\n</after>" if after else ""
     user = (f"Lesson title: {title}\n"
             f"Glossary terms (spell them exactly like this): {', '.join(terms) if terms else 'none'}\n\n"
-            f"<lines>\n{render_lines(lines)}\n</lines>\n\n"
+            f"<lines>\n{render_lines(lines)}\n</lines>{following}\n\n"
             f"<items>\n{json.dumps(items, ensure_ascii=False)}\n</items>" + (f"\n\n{hearing}" if hearing else ""))
     try:
         return ask_json(review_system(bool(hearing)), user, purpose="review", validate=_review_shape,
@@ -741,7 +753,7 @@ def apply_review(data: dict, lines: list[Line], notes: list, qa: list, gloss: gl
 
 def process_section(index: int, count: int, lines: list[Line], title: str, terms: list[str], previous: str,
                     gloss: glossary_mod.Glossary | None, roman: bool = False, second=(),
-                    reviewing: bool | None = None) -> dict:
+                    reviewing: bool | None = None, after=()) -> dict:
     """reviewing: None for a plain run; True to review this part; False in a review run when Claude is not usable."""
     hearing = hearing_block(second, lines[0].start, lines[-1].end)
     out = {"index": index, "start": lines[0].start, "end": lines[-1].end, "ok": False, "summary": "",
@@ -765,7 +777,7 @@ def process_section(index: int, count: int, lines: list[Line], title: str, terms
     out["turns"] = checked["turns"]
     out["turns_trusted"] = checked["turns_trusted"]
     out["wrong_speaker"].extend(checked["wrong_speaker"])
-    answer = review(title, lines, notes, qa, terms, hearing) if reviewing else None
+    answer = review(title, lines, notes, qa, terms, hearing, after) if reviewing else None
     result = None
     if answer is not None:
         trial_notes, trial_qa = copy.deepcopy(notes), copy.deepcopy(qa)  # all of the answer is applied, or none of it
@@ -963,7 +975,11 @@ def summarize(md: Path) -> Path:
         for i, part in enumerate(parts):
             if not any(not l.unclear for l in part):
                 continue
-            extra = {"reviewing": llm.can_review()} if reviewing_run else {}
+            extra = {}
+            if reviewing_run:
+                following = parts[i + 1] if i + 1 < len(parts) else []
+                extra = {"reviewing": llm.can_review(),
+                         "after": [l for l in following if l.start <= part[-1].end + AFTER_SECONDS]}
             result = process_section(i, len(parts), part, title, gloss.terms, previous, gloss,
                                      lesson["roman"], lesson["second"], **extra)
             sections.append(result)

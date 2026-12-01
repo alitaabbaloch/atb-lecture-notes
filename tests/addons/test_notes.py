@@ -1191,6 +1191,21 @@ def test_bad_review_entries_are_ignored_without_an_error(tmp_path, monkeypatch):
     assert len(saved(out)["corrections"]) == 1 and saved(out)["sections"][0]["removed"] == []
 
 
+def test_a_review_also_sees_the_first_lines_of_the_next_part(tmp_path, monkeypatch):
+    md = make_lesson(tmp_path, texts(100))  # 20 s a line: cut into several parts
+    script = review_run(monkeypatch, section=lambda user: section_json([note(first_stamp(user), "A note")]))
+    out = summarize.summarize(md)
+    reviews = script.of("review")
+    parts = saved(out)["sections"]
+    assert len(reviews) == len(parts) > 2
+    for user, part, following in zip(reviews, parts, parts[1:]):
+        block = user.split("<after>\n")[1].split("\n</after>")[0].splitlines()
+        assert block[0].startswith(f"[{writer.fmt_ts(following['start'])}] ")  # it starts where the next part starts
+        assert len(block) <= 6 and block[0] not in user.split("<lines>")[1].split("</lines>")[0]
+    assert "<after>" not in reviews[-1]  # nothing follows the last part
+    assert all("<after>" not in u for u in script.of("notes"))  # only the review gets it
+
+
 def test_a_null_answer_in_a_fix_does_not_blank_the_answer(tmp_path, monkeypatch):
     md = make_lesson(tmp_path, texts(6))
     review_run(monkeypatch, section=section_json(qa=[qa_item("00:20", "Old question?", "00:40", "The answer.")]),
